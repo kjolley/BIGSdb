@@ -3691,6 +3691,57 @@ button.plugin:hover {
 }
 
 
+.locus_explorer_metrics {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(12em, 1fr));
+	gap: 0.8em;
+	margin: 1em 0;
+}
+
+.locus_explorer_metric {
+	padding: 0.8em 1em;
+	border: 1px solid rgba(128, 128, 128, 0.25);
+	border-radius: 0.4em;
+	min-width: 0;
+}
+
+.locus_explorer_metric_label {
+	font-size: 0.9em;
+	margin-bottom: 0.35em;
+}
+
+.locus_explorer_metric_value {
+	font-size: 1.5em;
+	font-weight: bold;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+.locus_explorer_charts {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 28em), 1fr));
+	gap: 1.5em;
+}
+
+.locus_explorer_chart {
+	min-width: 0;
+	padding: 0.5em;
+}
+
+.locus_explorer_chart h3 {
+	margin-bottom: 0.5em;
+}
+
+.locus_explorer_chart .bb {
+	width: 100%;
+}
+
+.locus_explorer_chart .comment {
+	font-size: 0.85em;
+}
+
+
+
 .dropzone {
 	border: dashed 3px #666;
 	border-radius: 25px;

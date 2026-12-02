@@ -22,8 +22,15 @@ use strict;
 use warnings;
 use 5.010;
 use parent                   qw(BIGSdb::Plugin);
-use BIGSdb::SequenceAnalysis qw(get_site_stats);
-use Log::Log4perl            qw(get_logger);
+use BIGSdb::SequenceAnalysis qw(
+  get_site_stats
+  get_sequence_stats
+  get_length_histogram
+);
+use BIGSdb::Utils;
+use JSON          qw(encode_json);
+use Time::Local   qw(timegm);
+use Log::Log4perl qw(get_logger);
 my $logger = get_logger('BIGSdb.Plugins');
 use Bio::SeqIO;
 use constant MAX_INSTANT_RUN => 100;
@@ -61,7 +68,11 @@ sub get_attributes {
 }
 
 sub get_initiation_values {
-	return { 'jQuery.tablesort' => 1, select2 => 1 };
+	return {
+		'jQuery.tablesort' => 1,
+		select2            => 1,
+		billboard          => 1
+	};
 }
 
 sub get_plugin_javascript {
@@ -95,6 +106,26 @@ $(function () {
 });
 END
 	return $buffer;
+}
+
+sub _get_overview_records {
+	my ( $self, $context ) = @_;
+	my $locus      = $context->{'locus'};
+	my $allele_ids = $context->{'selection'}->{'allele_ids'};
+	return [] if !@$allele_ids;
+	my $query = 'SELECT allele_id AS id,sequence,date_entered ' . 'FROM sequences WHERE locus=?';
+	if ( $context->{'selection'}->{'mode'} eq 'all' ) {
+		$query .= q( AND allele_id NOT IN ('0','N','P'));
+	} else {
+		my $temp_table = $self->{'datastore'}->create_temp_list_table_from_array( 'text', $allele_ids );
+		$query .= " AND allele_id IN (SELECT value FROM $temp_table)";
+	}
+	my $order =
+	  $context->{'locus_info'}->{'allele_id_format'} eq 'integer'
+	  ? 'CAST (allele_id AS integer)'
+	  : 'allele_id';
+	$query .= " ORDER BY $order";
+	return $self->{'datastore'}->run_query( $query, $locus, { fetch => 'all_arrayref', slice => {} } );
 }
 
 sub get_html_header {
@@ -131,12 +162,10 @@ sub run {
 	}
 	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
 	return if !$locus_info;
-
 	my $available = $self->_get_available_alleles( $locus, $locus_info );
 	my $selection = $self->_resolve_allele_selection( $locus, $available );
 	my $analyses  = $self->_get_available_analyses( $locus, $locus_info, $selection->{'allele_ids'} );
 	my $analysis  = $q->param('analysis') // 'overview';
-
 	if ( $q->param('apply_selection') ) {
 		$analysis = 'overview';
 	}
@@ -153,7 +182,6 @@ sub run {
 		analyses     => $analyses,
 		analysis     => $analysis
 	};
-
 	$self->_print_interface($context);
 	if ( $selection->{'error'} ) {
 		$self->print_bad_status( { message => $selection->{'error'} } );
@@ -171,7 +199,6 @@ sub _get_selected_locus {
 	my ( $self, $display_loci ) = @_;
 	my $q         = $self->{'cgi'};
 	my $requested = $q->param('locus') // $display_loci->[0];
-
 	foreach my $display_locus (@$display_loci) {
 		my $locus = $display_locus;
 		$locus =~ s/^cn_//x;
@@ -190,7 +217,6 @@ sub _get_available_alleles {
 	  $locus_info->{'allele_id_format'} eq 'integer'
 	  ? 'CAST (allele_id AS integer)'
 	  : 'allele_id';
-
 	return $self->{'datastore'}->run_query(
 		'SELECT allele_id FROM sequences WHERE locus=? ' . "AND allele_id NOT IN ('0', 'N', 'P') ORDER BY $order",
 		$locus, { fetch => 'col_arrayref' } );
@@ -218,7 +244,6 @@ sub _resolve_allele_selection {
 	my $paste_list     = $q->param('allele_paste_list') // q();
 	my $query_file     = $q->param('query_file');
 	my $list_file      = $q->param('list_file');
-
 	if (   defined $previous_locus
 		&& length $previous_locus
 		&& $previous_locus ne $locus )
@@ -263,11 +288,9 @@ sub _resolve_allele_selection {
 		}
 		$selection->{'paste_list'} = join "\n", @requested;
 	}
-
 	my %valid = map { $_ => 1 } @$available;
 	my %seen;
 	my ( @selected, @invalid );
-
 	foreach my $allele_id (@requested) {
 		next if !length $allele_id;
 		next if $seen{$allele_id}++;
@@ -277,7 +300,6 @@ sub _resolve_allele_selection {
 			push @invalid, $allele_id;
 		}
 	}
-
 	if (@invalid) {
 		$selection->{'error'} =
 			scalar @invalid
@@ -285,7 +307,6 @@ sub _resolve_allele_selection {
 		  . q(Please check the selection.);
 		return $selection;
 	}
-
 	$selection->{'allele_ids'} = \@selected;
 	return $selection;
 }
@@ -293,17 +314,12 @@ sub _resolve_allele_selection {
 sub _get_available_analyses {
 	my ( $self, $locus, $locus_info, $allele_ids ) = @_;
 	my @analyses = ('overview');
-
 	return \@analyses if !@$allele_ids;
-
 	my $length_varies     = $self->_does_seq_length_vary( $locus, $allele_ids );
 	my $aligner_available = $self->{'config'}->{'muscle_path'}
 	  || $self->{'config'}->{'mafft_path'};
-
 	my $can_align = !$length_varies || $aligner_available;
-
 	push @analyses, 'snp' if $can_align;
-
 	if (   $self->{'config'}->{'emboss_path'}
 		&& $locus_info->{'data_type'} eq 'DNA' )
 	{
@@ -311,7 +327,6 @@ sub _get_available_analyses {
 		push @analyses, 'translate'
 		  if $locus_info->{'coding_sequence'} && $can_align;
 	}
-
 	return \@analyses;
 }
 
@@ -363,10 +378,8 @@ sub _print_analysis_navigation {
 		codon     => 'Codon usage',
 		translate => 'Translation'
 	};
-
 	say q(<nav aria-label="Locus Explorer analyses">);
 	say q(<div class="locus_explorer_navigation">);
-
 	foreach my $analysis ( @{ $context->{'analyses'} } ) {
 		my $current = $analysis eq $context->{'analysis'};
 		my $class =
@@ -374,11 +387,9 @@ sub _print_analysis_navigation {
 		  ? 'button locus_explorer_active'
 		  : 'button';
 		my $aria = $current ? ' aria-current="page"' : q();
-
 		say qq(<button type="submit" name="analysis" value="$analysis" )
 		  . qq(class="$class"$aria>$labels->{$analysis}</button> );
 	}
-
 	say q(</div></nav>);
 	return;
 }
@@ -388,7 +399,6 @@ sub _dispatch_analysis {
 	my $analysis   = $context->{'analysis'};
 	my $locus      = $context->{'locus'};
 	my $allele_ids = $context->{'selection'}->{'allele_ids'};
-
 	if ( $analysis eq 'overview' ) {
 		$self->_overview($context);
 		return;
@@ -409,39 +419,460 @@ sub _dispatch_analysis {
 
 sub _overview {
 	my ( $self, $context ) = @_;
-	my $locus      = $context->{'locus'};
-	my $locus_info = $context->{'locus_info'};
-	my $allele_ids = $context->{'selection'}->{'allele_ids'};
-	my $cleaned    = $self->clean_locus($locus);
-	my $count      = @$allele_ids;
-	my $type       = $locus_info->{'data_type'} eq 'DNA' ? 'DNA' : 'Peptide';
-
-	my $length_varies = $self->_does_seq_length_vary( $locus, $allele_ids );
-	my $length_type   = $length_varies ? 'Variable length' : 'Fixed length';
-
-	say q(<div class="box" id="resultspanel">);
-	say qq(<h2>$cleaned</h2>);
-	say q(<dl class="locus_explorer_summary">);
-	say qq(<dt>Selected alleles</dt><dd>$count</dd>);
-	say qq(<dt>Sequence type</dt><dd>$type</dd>);
-	say qq(<dt>Sequence lengths</dt><dd>$length_type</dd>);
-
-	if ( $locus_info->{'data_type'} eq 'DNA' ) {
-		my $coding = $locus_info->{'coding_sequence'} ? 'Yes' : 'No';
-		say qq(<dt>Coding sequence</dt><dd>$coding</dd>);
+	my $records = $self->_get_overview_records($context);
+	if ( !@$records ) {
+		$self->print_bad_status( { message => q(No sequences retrieved for analysis.) } );
+		return;
 	}
-	say q(</dl>);
+	my $stats = get_sequence_stats(
+		$records,
+		{
+			data_type              => $context->{'locus_info'}->{'data_type'},
+			include_sequence_stats => 1
+		}
+	);
+	my $charts  = $self->_get_overview_chart_data( $context, $records, $stats );
+	my $cleaned = $self->clean_locus( $context->{'locus'} );
+	say q(<div class="box" id="resultspanel">);
+	say qq(<h2>$cleaned &ndash; Overview</h2>);
+	$self->_print_overview_summary( $context, $stats );
+	$self->_print_overview_locus_link($context);
+	say q(</div>);
+	$self->_print_overview_charts($charts);
+	$self->_print_overview_downloads( $context, $records, $stats, $charts );
+	return;
+}
 
+sub _format_overview_value {
+	my ( $self, $value, $options ) = @_;
+	$options //= {};
+	return 'N/A' if !defined $value;
+	if ( $options->{'percentage'} ) {
+		$value *= 100;
+	}
+	my $formatted =
+	  defined $options->{'decimal_places'}
+	  ? BIGSdb::Utils::decimal_place( $value, $options->{'decimal_places'} )
+	  : $value;
+	$formatted .= '%' if $options->{'percentage'};
+	return $formatted;
+}
+
+sub _get_overview_summary {
+	my ( $self, $context, $stats ) = @_;
+	my $dna     = $context->{'locus_info'}->{'data_type'} eq 'DNA';
+	my $unit    = $dna ? 'bp' : 'aa';
+	my @summary = ( [ 'Selected alleles', $stats->{'record_count'} ], [ 'Sequence type', $dna ? 'DNA' : 'Peptide' ] );
+	if ($dna) {
+		push @summary, [ 'Coding sequence', $context->{'locus_info'}->{'coding_sequence'} ? 'Yes' : 'No' ];
+	}
+	if ( $stats->{'min_length'} == $stats->{'max_length'} ) {
+		push @summary, [ 'Sequence length', "$stats->{'min_length'} $unit" ];
+	} else {
+		push @summary,
+		  [ 'Minimum length', "$stats->{'min_length'} $unit" ], [ 'Maximum length', "$stats->{'max_length'} $unit" ],
+		  [
+			'Mean length', $self->_format_overview_value( $stats->{'mean_length'}, { decimal_places => 2 } ) . " $unit"
+		  ],
+		  [
+			'Median length',
+			$self->_format_overview_value( $stats->{'median_length'}, { decimal_places => 2 } ) . " $unit"
+		  ];
+	}
+	if ($dna) {
+		my @gc_fields = (
+			[ 'Mean allele GC content',   'mean_gc_proportion' ],
+			[ 'Median allele GC content', 'median_gc_proportion' ],
+			[ 'Minimum GC content',       'min_gc_proportion' ],
+			[ 'Maximum GC content',       'max_gc_proportion' ],
+			[ 'Aggregate GC content',     'gc_proportion' ]
+		);
+		foreach my $field (@gc_fields) {
+			push @summary,
+			  [
+				$field->[0],
+				$self->_format_overview_value(
+					$stats->{ $field->[1] },
+					{
+						percentage     => 1,
+						decimal_places => 2
+					}
+				)
+			  ];
+		}
+		push @summary, [ 'Alleles with calculable GC content', $stats->{'gc_sequence_count'} ];
+	}
+	push @summary, [ 'Ambiguous residues', $stats->{'ambiguous_count'} ];
+	if ( !$dna ) {
+		push @summary, [ 'Stop characters', $stats->{'stop_count'} ];
+	}
+	return \@summary;
+}
+
+sub _print_overview_locus_link {
+	my ( $self, $context ) = @_;
+	my $locus = $context->{'locus'};
 	my $desc_exists =
 	  $self->{'datastore'}->run_query( 'SELECT EXISTS(SELECT * FROM locus_descriptions WHERE locus=?)', $locus );
+	return if !$desc_exists;
+	say qq(<p><a href="$self->{'system'}->{'script_name'}?db=$self->{'instance'}&amp;)
+	  . qq(page=locusInfo&amp;locus=$locus">Further information about this locus</a></p>);
+	return;
+}
 
-	if ($desc_exists) {
-		say qq(<p><a href="$self->{'system'}->{'script_name'}?db=$self->{'instance'}&amp;)
-		  . qq(page=locusInfo&amp;locus=$locus">Further information about this locus</a></p>);
+sub _print_overview_summary {
+	my ( $self, $context, $stats ) = @_;
+	my $summary = $self->_get_overview_summary( $context, $stats );
+	say q(<div class="locus_explorer_metrics">);
+	foreach my $metric (@$summary) {
+		my ( $label, $value ) = @$metric;
+		say q(<div class="locus_explorer_metric">);
+		say qq(<div class="locus_explorer_metric_label">$label</div>);
+		say qq(<div class="locus_explorer_metric_value">$value</div>);
+		say q(</div>);
 	}
-
 	say q(</div>);
 	return;
+}
+
+sub _get_overview_chart_data {
+	my ( $self, $context, $records, $stats ) = @_;
+	my @charts;
+	if ( $stats->{'min_length'} != $stats->{'max_length'} ) {
+		my $unit =
+		  $context->{'locus_info'}->{'data_type'} eq 'DNA'
+		  ? 'bp'
+		  : 'aa';
+		push @charts,
+		  {
+			id      => 'locus_length_chart',
+			title   => 'Sequence length distribution',
+			x_label => "Sequence length ($unit)",
+			y_label => 'Alleles',
+			type    => 'bar',
+			data    => get_length_histogram( $stats->{'length_counts'} )
+		  };
+	}
+	if ( $stats->{'gc_sequence_count'} ) {
+		push @charts,
+		  {
+			id      => 'locus_gc_chart',
+			title   => 'GC content distribution',
+			x_label => 'GC content (%)',
+			y_label => 'Alleles',
+			type    => 'bar',
+			data    => $self->_get_gc_histogram($stats)
+		  };
+	}
+	if ( $stats->{'valid_count'} ) {
+		push @charts,
+		  {
+			id      => 'locus_composition_chart',
+			title   => 'Residue composition',
+			x_label => 'Residue',
+			y_label => 'Proportion (%)',
+			type    => 'bar',
+			data    => $self->_get_composition_data( $context, $stats )
+		  };
+	}
+	my $growth = $self->_get_registration_data($records);
+	if (@$growth) {
+		push @charts,
+		  {
+			id      => 'locus_registration_chart',
+			title   => 'Registration dates of selected alleles',
+			x_label => 'Registration period',
+			y_label => 'Cumulative allele count',
+			type    => 'line',
+			data    => $growth
+		  };
+	}
+	return \@charts;
+}
+
+sub _get_gc_histogram {
+	my ( $self, $stats ) = @_;
+	my $counts = $stats->{'gc_counts'};
+	my @bins   = sort { $a <=> $b } keys %$counts;
+	return [] if !@bins;
+	my @data;
+	foreach my $bin ( $bins[0] .. $bins[-1] ) {
+		my $upper = $bin + 1;
+		push @data,
+		  {
+			label => "$bin-$upper",
+			value => $counts->{$bin} // 0
+		  };
+	}
+	return \@data;
+}
+
+sub _get_composition_data {
+	my ( $self, $context, $stats ) = @_;
+	my @residues =
+	  $context->{'locus_info'}->{'data_type'} eq 'DNA'
+	  ? qw(A C G T)
+	  : qw(A C D E F G H I K L M N P Q R S T V W Y);
+	return [] if !$stats->{'valid_count'};
+	my @data;
+	foreach my $residue (@residues) {
+		my $count = $stats->{'counts'}->{$residue} // 0;
+		push @data,
+		  {
+			label => $residue,
+			value => 100 * $count / $stats->{'valid_count'},
+			count => $count
+		  };
+	}
+	return \@data;
+}
+
+sub _get_registration_data {
+	my ( $self, $records ) = @_;
+	my %dates;
+	foreach my $record (@$records) {
+		my $date = $record->{'date_entered'} // q();
+		next if $date !~ /\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/x;
+		$dates{$date}++;
+	}
+	my @dates = sort keys %dates;
+	return [] if !@dates;
+	my $start = $self->_get_registration_timestamp( $dates[0] );
+	my $end   = $self->_get_registration_timestamp( $dates[-1] );
+	my $days  = ( $end - $start ) / 86400;
+	my $resolution =
+		$days <= 90   ? 'day'
+	  : $days <= 1826 ? 'month'
+	  :                 'year';
+	my $label_length =
+		$resolution eq 'day'   ? 10
+	  : $resolution eq 'month' ? 7
+	  :                          4;
+	my %periods;
+
+	foreach my $date (@dates) {
+		my $period = substr $date, 0, $label_length;
+		$periods{$period} += $dates{$date};
+	}
+	my @data;
+	my $cumulative = 0;
+	my $period     = substr $dates[0],  0, $label_length;
+	my $last       = substr $dates[-1], 0, $label_length;
+	while ( $period le $last ) {
+		my $count = $periods{$period} // 0;
+		$cumulative += $count;
+		push @data,
+		  {
+			label => $period,
+			value => $cumulative,
+			count => $count
+		  };
+		$period = $self->_get_next_registration_period( $period, $resolution );
+	}
+	return \@data;
+}
+
+sub _get_registration_timestamp {
+	my ( $self, $date ) = @_;
+	my ( $year, $month, $day ) = split /-/x, $date;
+	return timegm( 0, 0, 0, $day, $month - 1, $year );
+}
+
+sub _get_next_registration_period {
+	my ( $self, $period, $resolution ) = @_;
+	if ( $resolution eq 'year' ) {
+		return sprintf '%04d', $period + 1;
+	}
+	if ( $resolution eq 'month' ) {
+		my ( $year, $month ) = split /-/x, $period;
+		$month++;
+		if ( $month > 12 ) {
+			$month = 1;
+			$year++;
+		}
+		return sprintf '%04d-%02d', $year, $month;
+	}
+	my $timestamp = $self->_get_registration_timestamp($period) + 86400;
+	my @date      = gmtime $timestamp;
+	return sprintf '%04d-%02d-%02d', $date[5] + 1900, $date[4] + 1, $date[3];
+}
+
+sub _print_overview_charts {
+	my ( $self, $charts ) = @_;
+	return if !@$charts;
+	say q(<div class="box locus_explorer_chart_panel">);
+	say q(<div class="locus_explorer_charts">);
+	foreach my $chart (@$charts) {
+		say q(<section class="locus_explorer_chart">);
+		say qq(<h3>$chart->{'title'}</h3>);
+		say qq(<div id="$chart->{'id'}"></div>);
+		if ( $chart->{'id'} eq 'locus_registration_chart' ) {
+			say q(<p class="comment">Cumulative registrations of currently selected )
+			  . q(alleles. This does not reconstruct historical database size.</p>);
+		}
+		if ( $chart->{'id'} eq 'locus_composition_chart' ) {
+			say q(<p class="comment">Proportions calculated using unambiguous residues.</p>);
+		}
+		say q(</section>);
+	}
+	say q(</div></div>);
+	say q(<script>);
+	say q[$(function () {];
+	foreach my $chart (@$charts) {
+		say $self->_get_overview_chart_javascript($chart);
+	}
+	say q[});];
+	say q(</script>);
+	return;
+}
+
+sub _get_overview_chart_javascript {
+	my ( $self, $chart ) = @_;
+	my $config = {
+		bindto => "#$chart->{'id'}",
+		data   => {
+			json => $chart->{'data'},
+			keys => {
+				x     => 'label',
+				value => ['value']
+			},
+			names => {
+				value => $chart->{'y_label'}
+			},
+			type => $chart->{'type'}
+		},
+		axis => {
+			x => {
+				type  => 'category',
+				label => {
+					text     => $chart->{'x_label'},
+					position => 'outer-center'
+				},
+				tick => {
+					multiline => JSON::false,
+					rotate    => -45,
+					culling   => JSON::true
+				},
+				height => 80
+			},
+			y => {
+				min   => 0,
+				label => {
+					text     => $chart->{'y_label'},
+					position => 'outer-middle'
+				},
+				padding => { bottom => 0 }
+			}
+		},
+		legend => {
+			show => JSON::false
+		},
+		size => {
+			height => 300
+		},
+		padding => {
+			right => 25
+		}
+	};
+	if ( $chart->{'type'} eq 'bar' ) {
+		$config->{'bar'} = { width => { ratio => 0.85 } };
+	}
+	if ( $chart->{'type'} eq 'line' ) {
+		$config->{'point'} = { show => JSON::false };
+	}
+	my $json = encode_json($config);
+	return "bb.generate($json);";
+}
+
+sub _print_overview_downloads {
+	my ( $self, $context, $records, $stats, $charts ) = @_;
+	my $prefix = BIGSdb::Utils::get_random();
+	my @files  = (
+		{
+			filename => "${prefix}_summary.txt",
+			label    => 'Summary statistics',
+			rows     => $self->_get_overview_summary_rows( $context, $stats )
+		},
+		{
+			filename => "${prefix}_alleles.txt",
+			label    => 'Per-allele statistics',
+			rows     => $self->_get_overview_allele_rows( $records, $stats )
+		},
+		{
+			filename => "${prefix}_charts.txt",
+			label    => 'Chart data',
+			rows     => $self->_get_overview_chart_rows($charts)
+		}
+	);
+	say q(<div class="box" id="resultsfooter">);
+	say q(<h3>Downloads</h3><ul>);
+	foreach my $file (@files) {
+		my $success = $self->_write_overview_file( $file->{'filename'}, $file->{'rows'} );
+		next if !$success;
+		say qq(<li><a href="/tmp/$file->{'filename'}">$file->{'label'}</a> ) . q((tab-delimited text)</li>);
+	}
+	say q(</ul></div>);
+	return;
+}
+
+sub _get_overview_summary_rows {
+	my ( $self, $context, $stats ) = @_;
+	my @rows = ( [ 'Statistic', 'Value' ], [ 'Locus', $context->{'locus'} ] );
+	push @rows, @{ $self->_get_overview_summary( $context, $stats ) };
+	foreach my $residue ( sort keys %{ $stats->{'counts'} } ) {
+		push @rows, [ "Residue count ($residue)", $stats->{'counts'}->{$residue} ];
+	}
+	push @rows, [ 'Gap characters', $stats->{'gap_count'} ];
+	return \@rows;
+}
+
+sub _get_overview_allele_rows {
+	my ( $self, $records, $stats ) = @_;
+	my %dates = map { $_->{'id'} => $_->{'date_entered'} } @$records;
+	my @rows =
+	  ( [ 'Allele', 'Length', 'GC (%)', 'Ambiguous residues', 'Gap characters', 'Stop characters', 'Date entered' ] );
+	foreach my $record ( @{ $stats->{'sequence_stats'} } ) {
+		my $gc =
+		  defined $record->{'gc_proportion'}
+		  ? BIGSdb::Utils::decimal_place( 100 * $record->{'gc_proportion'}, 4 )
+		  : q();
+		push @rows,
+		  [
+			$record->{'id'},              $record->{'length'},    $gc,
+			$record->{'ambiguous_count'}, $record->{'gap_count'}, $record->{'stop_count'},
+			$dates{ $record->{'id'} } // q()
+		  ];
+	}
+	return \@rows;
+}
+
+sub _get_overview_chart_rows {
+	my ( $self, $charts ) = @_;
+	my @rows = ( [ 'Chart', 'Category', 'Value', 'Count' ] );
+	foreach my $chart (@$charts) {
+		foreach my $datum ( @{ $chart->{'data'} } ) {
+			push @rows, [ $chart->{'title'}, $datum->{'label'}, $datum->{'value'}, $datum->{'count'} // q() ];
+		}
+	}
+	return \@rows;
+}
+
+sub _write_overview_file {
+	my ( $self, $filename, $rows ) = @_;
+	my $path = "$self->{'config'}->{'tmp_dir'}/$filename";
+	if ( !open( my $fh, '>:encoding(UTF-8)', $path ) ) {
+		$logger->error("Cannot open $path for writing: $!");
+		return;
+	} else {
+		foreach my $row (@$rows) {
+			say $fh join "\t", map { $_ // q() } @$row;
+		}
+		if ( !close $fh ) {
+			$logger->error("Cannot close $path: $!");
+			return;
+		}
+	}
+	return 1;
 }
 
 sub _print_interface {
@@ -449,13 +880,10 @@ sub _print_interface {
 	my $q         = $self->{'cgi'};
 	my $selection = $context->{'selection'};
 	my $locus     = $context->{'locus'};
-
 	say q(<div class="box" id="queryform">);
 	say $q->start_form( -id => 'locus_explorer_form' );
-
 	$q->param( function => 'snp' );
 	say $q->hidden($_) foreach qw(db page name function);
-
 	say $q->hidden(
 		-name     => 'selection_locus',
 		-id       => 'selection_locus',
@@ -471,11 +899,9 @@ sub _print_interface {
 			-override => 1
 		);
 	}
-
 	say q(<div class="scrollable">);
 	say q(<p><span class="query_block">);
 	say q(<label for="locus" class="label">Locus:</label>);
-
 	say $q->popup_menu(
 		-name   => 'locus',
 		-id     => 'locus',
@@ -483,20 +909,16 @@ sub _print_interface {
 		-labels => $context->{'cleaned'},
 		-style  => 'min-width:16em'
 	);
-
 	say q(</span> <span class="query_block">);
 	say q(<label for="selection" class="label">Allele selection:</label>);
-
 	my @modes = ('all');
 	push @modes, 'query' if $selection->{'query_file'};
 	push @modes, 'custom';
-
 	my $labels = {
 		all    => 'All alleles',
 		query  => 'Query results',
 		custom => 'Custom selection'
 	};
-
 	say $q->popup_menu(
 		-name     => 'selection',
 		-id       => 'selection',
@@ -505,9 +927,7 @@ sub _print_interface {
 		-default  => $selection->{'mode'},
 		-override => 1
 	);
-
 	say q(</span></p>);
-
 	say q(<div id="custom_allele_selection">);
 	say q(<p><label for="allele_paste_list">Allele identifiers</label><br />);
 	say $q->textarea(
@@ -520,18 +940,13 @@ sub _print_interface {
 	);
 	say q(<br /><span class="comment">Separate identifiers with whitespace.</span></p>);
 	say q(</div>);
-
 	say q(<p><button type="submit" name="apply_selection" value="1" )
 	  . q(id="locus_explorer_apply" class="button">Apply selection</button></p>);
-
 	my $total_count    = scalar @{ $context->{'available'} };
 	my $selected_count = scalar @{ $selection->{'allele_ids'} };
-
 	say qq(<p><strong>$selected_count</strong> of $total_count defined alleles selected.</p>);
 	say q(</div>);
-
 	$self->_print_analysis_navigation($context);
-
 	say $q->end_form;
 	say q(</div>);
 	return;
@@ -657,16 +1072,12 @@ sub _submit_job {
 	my ( $self, $locus, $allele_ids ) = @_;
 	my $q      = $self->{'cgi'};
 	my $params = $q->Vars;
-
 	delete $params->{$_} foreach qw(allele_id allele_paste_list query_file list_file apply_selection);
-
 	$params->{'locus'}      = $locus;
 	$params->{'allele_ids'} = join '||', @$allele_ids;
 	$params->{'alignwidth'} = $self->{'prefs'}->{'alignwidth'};
-
 	my $user_info =
 	  $self->{'datastore'}->get_user_info_from_username( $self->{'username'} );
-
 	my $job_id = $self->{'jobManager'}->add_job(
 		{
 			dbase_config => $self->{'instance'},
@@ -677,7 +1088,6 @@ sub _submit_job {
 			email        => $user_info->{'email'}
 		}
 	);
-
 	say $self->get_job_redirect($job_id);
 	return;
 }
@@ -1099,20 +1509,19 @@ sub get_freq_table {
 	$buffer .= "<h2>$heading frequencies</h2>\n";
 	say $fh "$heading frequencies";
 	say $fh '-' x length("$heading frequencies");
-
 	my @chars =
 	  $locus_info->{'data_type'} eq 'DNA'
 	  ? qw(A C G T -)
 	  : qw(G A L M F W K Q E S P V I C Y H R N D T -);
 	my %standard = map { $_ => 1 } @chars;
 	my %additional;
+
 	foreach my $counts ( values %$freqs ) {
 		foreach my $char ( keys %$counts ) {
 			$additional{$char} = 1 if !$standard{$char};
 		}
 	}
 	push @chars, sort keys %additional;
-
 	my $cols = @chars * 2;
 	$buffer .= q(<div class="scrollable">);
 	$buffer .= q(<table class="tablesorter" id="sortTable"><thead><tr><th rowspan="2">Position</th>)
@@ -1133,7 +1542,6 @@ sub get_freq_table {
 		$total += $_ foreach values %$counts;
 		$buffer .= qq(<tr class="td$td"><td>$position</td>);
 		print $fh $position;
-
 		foreach my $char (@chars) {
 			my $count = $counts->{$char} // 0;
 			$buffer .= qq(<td>$count</td>);
