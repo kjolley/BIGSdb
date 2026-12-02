@@ -23,7 +23,12 @@ use warnings;
 use 5.010;
 use Exporter qw(import);
 use Carp     qw(croak);
-our @EXPORT_OK = qw(get_sequence_stats get_site_stats get_consensus);
+our @EXPORT_OK = qw(
+  get_sequence_stats
+  get_site_stats
+  get_consensus
+  get_length_histogram
+);
 
 sub _prepare {
 	my ( $records, $options ) = @_;
@@ -52,40 +57,76 @@ sub _prepare {
 
 sub get_sequence_stats {
 	my ( $records, $options ) = @_;
-	my ( $rows,    $valid, $type ) = _prepare( $records, $options );
-	my ( %lengths, %counts );
-	my ( $total,   $length_sum, $valid_count, $gap_count, $ambiguous_count, $stop_count ) = (0) x 6;
-	foreach my $row (@$rows) {
-		my ( $seq, $weight ) = @$row;
-		my $length = length $seq;
-		$length           -= ( $seq =~ tr/-/-/ );
-		$lengths{$length} += $weight;
-		$total            += $weight;
-		$length_sum       += $length * $weight;
-		foreach my $char ( split //, $seq ) {
-			$counts{$char} += $weight;
-			if    ( $valid->{$char} )                    { $valid_count     += $weight }
-			elsif ( $char eq '-' )                       { $gap_count       += $weight }
-			elsif ( $type eq 'peptide' && $char eq '*' ) { $stop_count      += $weight }
-			else                                         { $ambiguous_count += $weight }
+	my ( $rows, $valid, $type ) = _prepare( $records, $options );
+	$options //= {};
+	my $stats = {
+		record_count      => scalar @$rows,
+		sequence_count    => 0,
+		length_counts     => {},
+		counts            => {},
+		valid_count       => 0,
+		gap_count         => 0,
+		ambiguous_count   => 0,
+		stop_count        => 0,
+		gc_sequence_count => 0,
+		gc_counts         => {}
+	};
+	my ( $length_sum, $gc_sum ) = ( 0, 0 );
+	my %gc_values;
+	my @individual;
+	for my $i ( 0 .. $#$rows ) {
+		my ( $seq, $weight ) = @{ $rows->[$i] };
+		my $sequence_stats = _get_individual_stats( $seq, $valid, $type );
+		$stats->{'sequence_count'}                                 += $weight;
+		$stats->{'length_counts'}->{ $sequence_stats->{'length'} } += $weight;
+		$length_sum                                                += $sequence_stats->{'length'} * $weight;
+		foreach my $key (qw(valid_count gap_count ambiguous_count stop_count)) {
+			$stats->{$key} += $sequence_stats->{$key} * $weight;
+		}
+		foreach my $char ( keys %{ $sequence_stats->{'counts'} } ) {
+			$stats->{'counts'}->{$char} +=
+			  $sequence_stats->{'counts'}->{$char} * $weight;
+		}
+		if ( defined $sequence_stats->{'gc_proportion'} ) {
+			my $gc = $sequence_stats->{'gc_proportion'};
+			$stats->{'gc_sequence_count'} += $weight;
+			$gc_sum                       += $gc * $weight;
+			$gc_values{$gc}               += $weight;
+			my $bin = int( $gc * 100 + 1e-10 );
+			$bin = 99 if $bin > 99;
+			$stats->{'gc_counts'}->{$bin} += $weight;
+		}
+		if ( $options->{'include_sequence_stats'} ) {
+			delete $sequence_stats->{'counts'};
+			$sequence_stats->{'id'}     = $records->[$i]->{'id'};
+			$sequence_stats->{'weight'} = $weight;
+			push @individual, $sequence_stats;
 		}
 	}
-	my @lengths = sort { $a <=> $b } keys %lengths;
-	return {
-		record_count    => scalar @$rows,
-		sequence_count  => $total,
-		length_counts   => \%lengths,
-		min_length      => $lengths[0],
-		max_length      => $lengths[-1],
-		mean_length     => $total ? $length_sum / $total : undef,
-		counts          => \%counts,
-		valid_count     => $valid_count,
-		gap_count       => $gap_count,
-		ambiguous_count => $ambiguous_count,
-		stop_count      => $stop_count,
-		gc_proportion   => $type eq 'DNA'
-		  && $valid_count ? ( ( $counts{'G'} // 0 ) + ( $counts{'C'} // 0 ) ) / $valid_count : undef
-	};
+	my @lengths = sort { $a <=> $b } keys %{ $stats->{'length_counts'} };
+	my @gc      = sort { $a <=> $b } keys %gc_values;
+	$stats->{'min_length'} = $lengths[0];
+	$stats->{'max_length'} = $lengths[-1];
+	$stats->{'mean_length'} =
+		$stats->{'sequence_count'}
+	  ? $length_sum / $stats->{'sequence_count'}
+	  : undef;
+	$stats->{'median_length'} =
+	  _get_weighted_median( $stats->{'length_counts'} );
+	$stats->{'gc_proportion'} =
+	  $type eq 'DNA' && $stats->{'valid_count'}
+	  ? ( ( $stats->{'counts'}->{'G'} // 0 ) + ( $stats->{'counts'}->{'C'} // 0 ) ) / $stats->{'valid_count'}
+	  : undef;
+	$stats->{'min_gc_proportion'} = $gc[0];
+	$stats->{'max_gc_proportion'} = $gc[-1];
+	$stats->{'mean_gc_proportion'} =
+		$stats->{'gc_sequence_count'}
+	  ? $gc_sum / $stats->{'gc_sequence_count'}
+	  : undef;
+	$stats->{'median_gc_proportion'} = _get_weighted_median( \%gc_values );
+	$stats->{'sequence_stats'}       = \@individual
+	  if $options->{'include_sequence_stats'};
+	return $stats;
 }
 
 sub get_site_stats {
@@ -129,6 +170,106 @@ sub get_site_stats {
 		  };
 	}
 	return \@sites;
+}
+
+sub get_length_histogram {
+	my ( $counts, $options ) = @_;
+	$options //= {};
+	my $max_bins = $options->{'max_bins'} // 40;
+	croak 'Invalid maximum number of bins'
+	  if $max_bins !~ /\A[1-9][0-9]*\z/x;
+	my @lengths = sort { $a <=> $b } keys %$counts;
+	return [] if !@lengths;
+	my $min_length = $lengths[0];
+	my $max_length = $lengths[-1];
+	my $range      = $max_length - $min_length + 1;
+	my $width      = 1;
+
+	if ( $range > $max_bins ) {
+		my $scale = 1;
+	  WIDTH: while (1) {
+			foreach my $factor ( 1, 2, 5 ) {
+				my $candidate = $factor * $scale;
+				if ( $candidate * $max_bins >= $range ) {
+					$width = $candidate;
+					last WIDTH;
+				}
+			}
+			$scale *= 10;
+		}
+	}
+	my %bins;
+	foreach my $length (@lengths) {
+		my $start = $min_length + int( ( $length - $min_length ) / $width ) * $width;
+		$bins{$start} += $counts->{$length};
+	}
+	my @histogram;
+	for ( my $start = $min_length ; $start <= $max_length ; $start += $width ) {
+		my $end   = $start + $width - 1;
+		my $label = $width == 1 ? "$start" : "$start-$end";
+		push @histogram,
+		  {
+			label => $label,
+			min   => $start,
+			max   => $end,
+			value => $bins{$start} // 0
+		  };
+	}
+	return \@histogram;
+}
+
+sub _get_individual_stats {
+	my ( $seq, $valid, $type ) = @_;
+	my $stats = {
+		length          => length $seq,
+		counts          => {},
+		valid_count     => 0,
+		gap_count       => 0,
+		ambiguous_count => 0,
+		stop_count      => 0,
+		gc_proportion   => undef
+	};
+	foreach my $char ( split //x, $seq ) {
+		$stats->{'counts'}->{$char}++;
+		if ( $valid->{$char} ) {
+			$stats->{'valid_count'}++;
+		} elsif ( $char eq '-' ) {
+			$stats->{'gap_count'}++;
+		} elsif ( $type eq 'peptide' && $char eq '*' ) {
+			$stats->{'stop_count'}++;
+		} else {
+			$stats->{'ambiguous_count'}++;
+		}
+	}
+	$stats->{'length'} -= $stats->{'gap_count'};
+	if ( $type eq 'DNA' && $stats->{'valid_count'} ) {
+		my $gc_count = ( $stats->{'counts'}->{'G'} // 0 ) + ( $stats->{'counts'}->{'C'} // 0 );
+		$stats->{'gc_proportion'} = $gc_count / $stats->{'valid_count'};
+	}
+	return $stats;
+}
+
+sub _get_weighted_median {
+	my ($counts) = @_;
+	my $total = 0;
+	$total += $_ foreach values %$counts;
+	return if !$total;
+	my $lower_rank = int( ( $total + 1 ) / 2 );
+	my $upper_rank = int( ( $total + 2 ) / 2 );
+	my ( $lower_value, $upper_value );
+	my $cumulative = 0;
+
+	foreach my $value ( sort { $a <=> $b } keys %$counts ) {
+		$cumulative += $counts->{$value};
+		if ( !defined $lower_value && $cumulative >= $lower_rank ) {
+			$lower_value = $value;
+		}
+		if ( $cumulative >= $upper_rank ) {
+			$upper_value = $value;
+			last;
+		}
+	}
+	return ( $lower_value + $upper_value ) / 2;
 }
 
 sub get_consensus {
