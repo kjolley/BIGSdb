@@ -2,7 +2,7 @@
 use strict;
 use warnings;
 use Test::More;
-use BIGSdb::SequenceAnalysis qw(get_sequence_stats get_site_stats get_consensus);
+use BIGSdb::SequenceAnalysis qw(get_sequence_stats get_site_stats get_consensus get_length_histogram);
 my $rows = [ { sequence => 'ACG-' }, { sequence => 'ATGN' }, { sequence => 'ATGA', weight => 2 } ];
 my $s    = get_site_stats($rows);
 is scalar @$s,              4,   'alignment length';
@@ -46,4 +46,99 @@ foreach my $bad (
 	eval { get_site_stats($bad) };
 	ok $@, 'invalid input rejected';
 }
+subtest 'Extended sequence statistics' => sub {
+	my $records =
+	  [ { id => '1', sequence => 'AATT' }, { id => '2', sequence => 'GGCCGGCC' }, { id => '3', sequence => 'NNNN' } ];
+	my $stats = get_sequence_stats(
+		$records,
+		{
+			data_type              => 'DNA',
+			include_sequence_stats => 1
+		}
+	);
+	is( $stats->{'record_count'},  3, 'Three sequence records' );
+	is( $stats->{'min_length'},    4, 'Minimum length' );
+	is( $stats->{'max_length'},    8, 'Maximum length' );
+	is( $stats->{'median_length'}, 4, 'Median length' );
+	cmp_ok( abs( $stats->{'mean_length'} - 16 / 3 ), '<', 1e-10, 'Mean length' );
+	is( $stats->{'gc_sequence_count'},    2,   'Two calculable GC values' );
+	is( $stats->{'min_gc_proportion'},    0,   'Minimum GC content' );
+	is( $stats->{'max_gc_proportion'},    1,   'Maximum GC content' );
+	is( $stats->{'mean_gc_proportion'},   0.5, 'Mean allele GC content' );
+	is( $stats->{'median_gc_proportion'}, 0.5, 'Median allele GC content' );
+	cmp_ok( abs( $stats->{'gc_proportion'} - 2 / 3 ), '<', 1e-10, 'Aggregate GC content' );
+	is_deeply( $stats->{'gc_counts'}, { 0 => 1, 99 => 1 }, 'Zero and 100 percent assigned to valid bins' );
+	is( $stats->{'sequence_stats'}->[0]->{'id'}, '1', 'Allele identifier retained' );
+	ok(
+		!defined $stats->{'sequence_stats'}->[2]->{'gc_proportion'},
+		'Entirely ambiguous sequence has undefined GC content'
+	);
+};
+subtest 'Weighted sequence statistics' => sub {
+	my $stats = get_sequence_stats( [ { sequence => 'AAAA', weight => 3 }, { sequence => 'GGGGGGGG', weight => 1 } ],
+		{ data_type => 'DNA' } );
+	is( $stats->{'sequence_count'},       4,    'Weighted sequence count' );
+	is( $stats->{'mean_length'},          5,    'Weighted mean length' );
+	is( $stats->{'median_length'},        4,    'Weighted median length' );
+	is( $stats->{'mean_gc_proportion'},   0.25, 'Weighted mean GC' );
+	is( $stats->{'median_gc_proportion'}, 0,    'Weighted median GC' );
+	ok( !exists $stats->{'sequence_stats'}, 'Individual statistics omitted unless requested' );
+};
+subtest 'GC histogram boundaries' => sub {
+	my $stats = get_sequence_stats(
+		[
+			{ sequence => 'A' x 100 },
+			{ sequence => ( 'G' x 49 ) . ( 'A' x 51 ) },
+			{ sequence => ( 'G' x 50 ) . ( 'A' x 50 ) },
+			{ sequence => 'G' x 100 }
+		],
+		{ data_type => 'DNA' }
+	);
+	is_deeply( $stats->{'gc_counts'}, { 0 => 1, 49 => 1, 50 => 1, 99 => 1 }, 'GC histogram boundary handling' );
+};
+subtest 'Ungapped sequence lengths' => sub {
+	my $stats = get_sequence_stats( [ { sequence => 'A-GT' }, { sequence => 'ACGT' } ], { data_type => 'DNA' } );
+	is( $stats->{'min_length'},    3,   'Gap excluded from length' );
+	is( $stats->{'median_length'}, 3.5, 'Even-numbered median' );
+	is( $stats->{'gap_count'},     1,   'Gap counted separately' );
+};
+subtest 'Peptide composition statistics' => sub {
+	my $stats = get_sequence_stats( [ { sequence => 'MAK' }, { sequence => 'MA*' }, { sequence => 'MAX' } ],
+		{ data_type => 'peptide' } );
+	is( $stats->{'stop_count'},        1, 'Stop character counted' );
+	is( $stats->{'ambiguous_count'},   1, 'Ambiguous residue counted' );
+	is( $stats->{'gc_sequence_count'}, 0, 'No peptide GC values' );
+	ok( !defined $stats->{'mean_gc_proportion'}, 'Undefined peptide GC' );
+};
+subtest 'Length histogram' => sub {
+	my $histogram = get_length_histogram( { 100 => 2, 102 => 3 } );
+	is_deeply(
+		$histogram,
+		[
+			{ label => '100', min => 100, max => 100, value => 2 },
+			{ label => '101', min => 101, max => 101, value => 0 },
+			{ label => '102', min => 102, max => 102, value => 3 }
+		],
+		'Contiguous bins including empty intervals'
+	);
+	my $large = get_length_histogram( { 100 => 10, 500 => 20, 1000 => 30 }, { max_bins => 40 } );
+	cmp_ok( scalar @$large, '<=', 40, 'Maximum bin count respected' );
+	my $total = 0;
+	$total += $_->{'value'} foreach @$large;
+	is( $total, 60, 'Binning preserves observation count' );
+	is_deeply( get_length_histogram( {} ), [], 'Empty histogram' );
+};
+subtest 'Empty extended statistics' => sub {
+	my $stats = get_sequence_stats(
+		[],
+		{
+			data_type              => 'DNA',
+			include_sequence_stats => 1
+		}
+	);
+	is( $stats->{'sequence_count'}, 0, 'No observations' );
+	ok( !defined $stats->{'median_length'},        'Undefined median length' );
+	ok( !defined $stats->{'median_gc_proportion'}, 'Undefined median GC' );
+	is_deeply( $stats->{'sequence_stats'}, [], 'Empty individual statistics' );
+};
 done_testing;
