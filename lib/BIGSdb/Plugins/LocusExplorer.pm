@@ -66,21 +66,33 @@ sub get_initiation_values {
 
 sub get_plugin_javascript {
 	my ($self) = @_;
-	my $q      = $self->{'cgi'};
-	my $buffer = << "END";
-\$(function () {
- \$("#locus").change(function(){
- 	var locus_name = \$("#locus").val();
- 	var url = '$self->{'system'}->{'script_name'}?db=$self->{'instance'}&page=plugin&name=LocusExplorer&locus=' + locus_name;
- 	location.href=url;
-  });
-});
-function listbox_selectall(listID, isSelect) {
-	var listbox = document.getElementById(listID);
-	for(var count=0; count < listbox.options.length; count++) {
-		listbox.options[count].selected = isSelect;
+	my $buffer = <<'END';
+$(function () {
+	var $form = $('#locus_explorer_form');
+	if (!$form.length) {
+		return;
 	}
-}
+
+	$('#locus').select2({
+		width: 'resolve',
+		dropdownAutoWidth: true
+	});
+
+	function update_selection() {
+		var custom = $('#selection').val() === 'custom';
+		$('#custom_allele_selection').toggle(custom);
+	}
+
+	$('#selection').on('change', update_selection);
+	update_selection();
+
+	$('#locus').on('change', function () {
+		$('#selection').val('all');
+		$('#allele_paste_list').val('');
+		$('#query_file,#list_file,#selection_locus').val('');
+		$('#locus_explorer_apply').trigger('click');
+	});
+});
 END
 	return $buffer;
 }
@@ -103,60 +115,204 @@ sub run {
 	my $set_id = $self->get_set_id;
 	my ( $display_loci, $cleaned ) =
 	  $self->{'datastore'}->get_locus_list( { set_id => $set_id, no_list_by_common_name => 1 } );
-	my $query_file = $q->param('query_file');
-	my $list_file  = $q->param('list_file');
-	my $list       = $self->get_allele_id_list( $query_file, $list_file );
 	say q(<h1>Locus Explorer</h1>);
-
 	if ( !@$display_loci ) {
 		$self->print_bad_status( { message => q(No loci have been defined for this database.) } );
 		return;
 	}
-	if ( !$q->param('locus') ) {
-		$q->param( locus => $display_loci->[0] );
+	my $locus = $self->_get_selected_locus($display_loci);
+	if ( !defined $locus ) {
+		$self->print_bad_status( { message => q(Invalid locus selected.), navbar => 1 } );
+		return;
 	}
-	my $locus = $q->param('locus');
-	$locus =~ s/^cn_//x;
-	my @allele_ids = $q->multi_param('allele_ids');
-	if ( $q->param('submit') ) {
-		my $total_seq_count =
-		  $self->{'datastore'}
-		  ->run_query( q(SELECT EXISTS(SELECT * FROM sequences WHERE locus=? AND allele_id NOT IN ('0','N'))), $locus );
-		my $continue = 1;
-		if ( !$self->{'datastore'}->is_locus($locus) ) {
-			$self->print_bad_status( { message => q(Invalid locus.) } );
-			$continue = 0;
-		} elsif ( !$total_seq_count ) {
-			$self->print_bad_status( { message => q(No sequences defined for this locus.) } );
-			$continue = 0;
-		} elsif ( !@allele_ids ) {
-			$self->print_bad_status( { message => q(No sequences selected.) } );
-			$continue = 0;
-		}
-		if ( !$continue ) {
-			$q->delete('submit');
-			$self->_print_interface( $locus, $display_loci, $cleaned, $list );
-			return;
-		}
+	if ( ( $q->param('function') // q() ) eq 'siteExplorer' ) {
+		$self->_site_explorer($locus);
+		return;
 	}
-	my $analysis = $q->param('analysis') // '';
-	if ($analysis) {
-		if ( $analysis eq 'snp' ) {
-			$self->_snp( $locus, \@allele_ids ) if $q->param('function') eq 'snp';
-			$self->_site_explorer($locus)       if $q->param('function') eq 'siteExplorer';
-			return;
-		} else {
-			if ( $analysis eq 'codon' ) {
-				$self->_codon( $locus, \@allele_ids );
-				return;
-			} elsif ( $analysis eq 'translate' ) {
-				$self->_translate( $locus, \@allele_ids );
-				return;
-			}
-		}
+	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
+	return if !$locus_info;
+
+	my $available = $self->_get_available_alleles( $locus, $locus_info );
+	my $selection = $self->_resolve_allele_selection( $locus, $available );
+	my $analyses  = $self->_get_available_analyses( $locus, $locus_info, $selection->{'allele_ids'} );
+	my $analysis  = $q->param('analysis') // 'overview';
+
+	if ( $q->param('apply_selection') ) {
+		$analysis = 'overview';
 	}
-	$self->_print_interface( $locus, $display_loci, $cleaned, $list );
+	if ( !grep { $_ eq $analysis } @$analyses ) {
+		$analysis = 'overview';
+	}
+	my $context = {
+		locus        => $locus,
+		locus_info   => $locus_info,
+		display_loci => $display_loci,
+		cleaned      => $cleaned,
+		available    => $available,
+		selection    => $selection,
+		analyses     => $analyses,
+		analysis     => $analysis
+	};
+
+	$self->_print_interface($context);
+	if ( $selection->{'error'} ) {
+		$self->print_bad_status( { message => $selection->{'error'} } );
+		return;
+	}
+	if ( !@{ $selection->{'allele_ids'} } ) {
+		$self->print_bad_status( { message => q(No sequences selected or available for analysis.) } );
+		return;
+	}
+	$self->_dispatch_analysis($context);
 	return;
+}
+
+sub _get_selected_locus {
+	my ( $self, $display_loci ) = @_;
+	my $q         = $self->{'cgi'};
+	my $requested = $q->param('locus') // $display_loci->[0];
+
+	foreach my $display_locus (@$display_loci) {
+		my $locus = $display_locus;
+		$locus =~ s/^cn_//x;
+		my $requested_locus = $requested;
+		$requested_locus =~ s/^cn_//x;
+		next if $locus ne $requested_locus;
+		$q->param( locus => $display_locus );
+		return $locus;
+	}
+	return;
+}
+
+sub _get_available_alleles {
+	my ( $self, $locus, $locus_info ) = @_;
+	my $order =
+	  $locus_info->{'allele_id_format'} eq 'integer'
+	  ? 'CAST (allele_id AS integer)'
+	  : 'allele_id';
+
+	return $self->{'datastore'}->run_query(
+		'SELECT allele_id FROM sequences WHERE locus=? ' . "AND allele_id NOT IN ('0', 'N', 'P') ORDER BY $order",
+		$locus, { fetch => 'col_arrayref' } );
+}
+
+sub _get_selection_mode {
+	my ($self)    = @_;
+	my $q         = $self->{'cgi'};
+	my $selection = $q->param('selection');
+	if ( defined $selection ) {
+		return $selection if grep { $_ eq $selection } qw(all query custom);
+		return 'invalid';
+	}
+	my @legacy_ids = $q->multi_param('allele_ids');
+	return 'custom' if @legacy_ids;
+	return 'query'  if $q->param('query_file');
+	return 'all';
+}
+
+sub _resolve_allele_selection {
+	my ( $self, $locus, $available ) = @_;
+	my $q              = $self->{'cgi'};
+	my $mode           = $self->_get_selection_mode;
+	my $previous_locus = $q->param('selection_locus');
+	my $paste_list     = $q->param('allele_paste_list') // q();
+	my $query_file     = $q->param('query_file');
+	my $list_file      = $q->param('list_file');
+
+	if (   defined $previous_locus
+		&& length $previous_locus
+		&& $previous_locus ne $locus )
+	{
+		$mode       = 'all';
+		$paste_list = q();
+		$q->delete($_) foreach qw(query_file list_file allele_ids);
+		$query_file = undef;
+		$list_file  = undef;
+	}
+	my $selection = {
+		mode       => $mode,
+		paste_list => $paste_list,
+		query_file => $query_file,
+		list_file  => $list_file,
+		allele_ids => []
+	};
+	if ( $mode eq 'all' ) {
+		$selection->{'allele_ids'} = $available;
+		return $selection;
+	}
+	if ( $mode eq 'invalid' ) {
+		$selection->{'error'} = q(Invalid allele selection mode.);
+		return $selection;
+	}
+	my @requested;
+	if ( $mode eq 'query' ) {
+		if ( !$query_file ) {
+			$selection->{'error'} = q(No originating allele query is available.);
+			return $selection;
+		}
+		my $query_ids = $self->get_allele_id_list( $query_file, $list_file );
+		if ( ref $query_ids ne 'ARRAY' ) {
+			$selection->{'error'} = q(The originating allele query could not be retrieved.);
+			return $selection;
+		}
+		@requested = @$query_ids;
+	} else {
+		@requested = split /\s+/x, $paste_list;
+		if ( !length $paste_list ) {
+			@requested = $q->multi_param('allele_ids');
+		}
+		$selection->{'paste_list'} = join "\n", @requested;
+	}
+
+	my %valid = map { $_ => 1 } @$available;
+	my %seen;
+	my ( @selected, @invalid );
+
+	foreach my $allele_id (@requested) {
+		next if !length $allele_id;
+		next if $seen{$allele_id}++;
+		if ( $valid{$allele_id} ) {
+			push @selected, $allele_id;
+		} else {
+			push @invalid, $allele_id;
+		}
+	}
+
+	if (@invalid) {
+		$selection->{'error'} =
+			scalar @invalid
+		  . q( selected allele identifiers are not valid for this locus. )
+		  . q(Please check the selection.);
+		return $selection;
+	}
+
+	$selection->{'allele_ids'} = \@selected;
+	return $selection;
+}
+
+sub _get_available_analyses {
+	my ( $self, $locus, $locus_info, $allele_ids ) = @_;
+	my @analyses = ('overview');
+
+	return \@analyses if !@$allele_ids;
+
+	my $length_varies     = $self->_does_seq_length_vary( $locus, $allele_ids );
+	my $aligner_available = $self->{'config'}->{'muscle_path'}
+	  || $self->{'config'}->{'mafft_path'};
+
+	my $can_align = !$length_varies || $aligner_available;
+
+	push @analyses, 'snp' if $can_align;
+
+	if (   $self->{'config'}->{'emboss_path'}
+		&& $locus_info->{'data_type'} eq 'DNA' )
+	{
+		push @analyses, 'codon';
+		push @analyses, 'translate'
+		  if $locus_info->{'coding_sequence'} && $can_align;
+	}
+
+	return \@analyses;
 }
 
 sub run_job {
@@ -199,71 +355,183 @@ sub run_job {
 	return;
 }
 
-sub _print_interface {
-	my ( $self, $locus, $display_loci, $cleaned, $list_ref ) = @_;
-	my $q = $self->{'cgi'};
-	say q(<div class="box" id="queryform">);
-	say $q->start_form;
-	$q->param( function => 'snp' );
-	say $q->hidden($_) foreach qw (db page function name);
-	say q(<p>Please select locus for analysis:</p>);
-	say q(<p><span class="query_block"><span class="label"><b>Locus:</b></span>);
-	say $q->popup_menu( -name => 'locus', -id => 'locus', -values => $display_loci, -labels => $cleaned );
-	say q( <span class="comment label">Page will reload when changed</span></span></p>);
+sub _print_analysis_navigation {
+	my ( $self, $context ) = @_;
+	my $labels = {
+		overview  => 'Overview',
+		snp       => 'Variation',
+		codon     => 'Codon usage',
+		translate => 'Translation'
+	};
+
+	say q(<nav aria-label="Locus Explorer analyses">);
+	say q(<div class="locus_explorer_navigation">);
+
+	foreach my $analysis ( @{ $context->{'analyses'} } ) {
+		my $current = $analysis eq $context->{'analysis'};
+		my $class =
+		  $current
+		  ? 'button locus_explorer_active'
+		  : 'button';
+		my $aria = $current ? ' aria-current="page"' : q();
+
+		say qq(<button type="submit" name="analysis" value="$analysis" )
+		  . qq(class="$class"$aria>$labels->{$analysis}</button> );
+	}
+
+	say q(</div></nav>);
+	return;
+}
+
+sub _dispatch_analysis {
+	my ( $self, $context ) = @_;
+	my $analysis   = $context->{'analysis'};
+	my $locus      = $context->{'locus'};
+	my $allele_ids = $context->{'selection'}->{'allele_ids'};
+
+	if ( $analysis eq 'overview' ) {
+		$self->_overview($context);
+		return;
+	}
+	if ( $analysis eq 'snp' ) {
+		$self->_snp( $locus, $allele_ids );
+		return;
+	}
+	if ( $analysis eq 'codon' ) {
+		$self->_codon( $locus, $allele_ids );
+		return;
+	}
+	if ( $analysis eq 'translate' ) {
+		$self->_translate( $locus, $allele_ids );
+	}
+	return;
+}
+
+sub _overview {
+	my ( $self, $context ) = @_;
+	my $locus      = $context->{'locus'};
+	my $locus_info = $context->{'locus_info'};
+	my $allele_ids = $context->{'selection'}->{'allele_ids'};
+	my $cleaned    = $self->clean_locus($locus);
+	my $count      = @$allele_ids;
+	my $type       = $locus_info->{'data_type'} eq 'DNA' ? 'DNA' : 'Peptide';
+
+	my $length_varies = $self->_does_seq_length_vary( $locus, $allele_ids );
+	my $length_type   = $length_varies ? 'Variable length' : 'Fixed length';
+
+	say q(<div class="box" id="resultspanel">);
+	say qq(<h2>$cleaned</h2>);
+	say q(<dl class="locus_explorer_summary">);
+	say qq(<dt>Selected alleles</dt><dd>$count</dd>);
+	say qq(<dt>Sequence type</dt><dd>$type</dd>);
+	say qq(<dt>Sequence lengths</dt><dd>$length_type</dd>);
+
+	if ( $locus_info->{'data_type'} eq 'DNA' ) {
+		my $coding = $locus_info->{'coding_sequence'} ? 'Yes' : 'No';
+		say qq(<dt>Coding sequence</dt><dd>$coding</dd>);
+	}
+	say q(</dl>);
+
 	my $desc_exists =
 	  $self->{'datastore'}->run_query( 'SELECT EXISTS(SELECT * FROM locus_descriptions WHERE locus=?)', $locus );
 
 	if ($desc_exists) {
-		say qq(<ul><li><a href="$self->{'system'}->{'script_name'}?db=$self->{'instance'}&amp;page=locusInfo&amp;)
-		  . qq(locus=$locus">Further information</a> is available for this locus.</li></ul>);
+		say qq(<p><a href="$self->{'system'}->{'script_name'}?db=$self->{'instance'}&amp;)
+		  . qq(page=locusInfo&amp;locus=$locus">Further information about this locus</a></p>);
 	}
-	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
-	return if !$locus_info;
-	my $order         = $locus_info->{'allele_id_format'} eq 'integer' ? 'CAST (allele_id AS integer)' : 'allele_id';
-	my $max_sequences = MAX_SEQUENCES;
-	my $allele_ids =
-	  $self->{'datastore'}
-	  ->run_query( "SELECT allele_id FROM sequences WHERE locus=? AND allele_id NOT IN ('0', 'N', 'P') ORDER BY $order",
-		$locus, { fetch => 'col_arrayref' } );
-	my $length_varies = $self->_does_seq_length_vary( $locus, $allele_ids );
-	say qq(<p>Polymorphic site analysis is limited to $max_sequences sequences )
-	  . q(for this locus since it requires alignment.</p>)
-	  if $length_varies && @$allele_ids > MAX_SEQUENCES;
-	say q(<fieldset style="float:left"><legend>Select sequences</legend>);
-	say $q->scrolling_list(
-		-name     => 'allele_ids',
-		-id       => 'allele_ids',
-		-values   => $allele_ids,
-		-style    => 'width:100%',
-		-size     => 6,
-		-multiple => 'true',
-		-default  => $list_ref
-	);
-	say q(<input type="button" onclick='listbox_selectall("allele_ids",true)' value="All" style="margin-top:1em" )
-	  . q(class="button" /><input type="button" onclick='listbox_selectall("allele_ids",false)' value="None" )
-	  . q(style="margin:1em 0 0 0" class="button" />);
-	say q(</fieldset>);
-	say q(<fieldset style="float:left"><legend>Select analysis</legend>);
-	my $aligner_available = ( $self->{'config'}->{'muscle_path'} || $self->{'config'}->{'mafft_path'} ) ? 1 : 0;
-	my $labels            = {
-		snp       => 'Polymorphic Sites - Display polymorphic site frequencies and sequence schematic',
-		codon     => 'Codon - Calculate G+C content and codon usage',
-		translate => 'Translate - Translate DNA to peptide sequences'
-	};
-	my @values;
 
-	if ( !$length_varies || $aligner_available ) {
-		push @values, 'snp';
+	say q(</div>);
+	return;
+}
+
+sub _print_interface {
+	my ( $self, $context ) = @_;
+	my $q         = $self->{'cgi'};
+	my $selection = $context->{'selection'};
+	my $locus     = $context->{'locus'};
+
+	say q(<div class="box" id="queryform">);
+	say $q->start_form( -id => 'locus_explorer_form' );
+
+	$q->param( function => 'snp' );
+	say $q->hidden($_) foreach qw(db page name function);
+
+	say $q->hidden(
+		-name     => 'selection_locus',
+		-id       => 'selection_locus',
+		-value    => $locus,
+		-override => 1
+	);
+
+	foreach my $field (qw(query_file list_file)) {
+		say $q->hidden(
+			-name     => $field,
+			-id       => $field,
+			-value    => $selection->{$field} // q(),
+			-override => 1
+		);
 	}
-	if ( $self->{'config'}->{'emboss_path'} && $locus_info->{'data_type'} eq 'DNA' ) {
-		push @values, 'codon';
-		if ( $locus_info->{'coding_sequence'} && ( !$length_varies || $aligner_available ) ) {
-			push @values, 'translate';
-		}
-	}
-	say $q->radio_group( -name => 'analysis', -values => \@values, -labels => $labels, -linebreak => 'true' );
-	say q(</fieldset>);
-	$self->print_action_fieldset( { no_reset => 1 } );
+
+	say q(<div class="scrollable">);
+	say q(<p><span class="query_block">);
+	say q(<label for="locus" class="label">Locus:</label>);
+
+	say $q->popup_menu(
+		-name   => 'locus',
+		-id     => 'locus',
+		-values => $context->{'display_loci'},
+		-labels => $context->{'cleaned'},
+		-style  => 'min-width:16em'
+	);
+
+	say q(</span> <span class="query_block">);
+	say q(<label for="selection" class="label">Allele selection:</label>);
+
+	my @modes = ('all');
+	push @modes, 'query' if $selection->{'query_file'};
+	push @modes, 'custom';
+
+	my $labels = {
+		all    => 'All alleles',
+		query  => 'Query results',
+		custom => 'Custom selection'
+	};
+
+	say $q->popup_menu(
+		-name     => 'selection',
+		-id       => 'selection',
+		-values   => \@modes,
+		-labels   => $labels,
+		-default  => $selection->{'mode'},
+		-override => 1
+	);
+
+	say q(</span></p>);
+
+	say q(<div id="custom_allele_selection">);
+	say q(<p><label for="allele_paste_list">Allele identifiers</label><br />);
+	say $q->textarea(
+		-name     => 'allele_paste_list',
+		-id       => 'allele_paste_list',
+		-default  => $selection->{'paste_list'},
+		-override => 1,
+		-rows     => 4,
+		-columns  => 40
+	);
+	say q(<br /><span class="comment">Separate identifiers with whitespace.</span></p>);
+	say q(</div>);
+
+	say q(<p><button type="submit" name="apply_selection" value="1" )
+	  . q(id="locus_explorer_apply" class="button">Apply selection</button></p>);
+
+	my $total_count    = scalar @{ $context->{'available'} };
+	my $selected_count = scalar @{ $selection->{'allele_ids'} };
+
+	say qq(<p><strong>$selected_count</strong> of $total_count defined alleles selected.</p>);
+	say q(</div>);
+
+	$self->_print_analysis_navigation($context);
+
 	say $q->end_form;
 	say q(</div>);
 	return;
@@ -373,10 +641,14 @@ sub _snp {
 
 sub _does_seq_length_vary {
 	my ( $self, $locus, $allele_ids ) = @_;
+	return if @$allele_ids < 2;
 	my $temp_table = $self->{'datastore'}->create_temp_list_table_from_array( 'text', $allele_ids );
-	my $lengths =
-	  $self->{'datastore'}->run_query( 'SELECT length(sequence) FROM sequences WHERE locus=? GROUP BY length(sequence)',
-		$locus, { fetch => 'col_arrayref' } );
+	my $lengths    = $self->{'datastore'}->run_query(
+		'SELECT DISTINCT length(sequence) FROM sequences WHERE locus=? '
+		  . "AND allele_id IN (SELECT value FROM $temp_table) LIMIT 2",
+		$locus,
+		{ fetch => 'col_arrayref' }
+	);
 	return 1 if @$lengths > 1;
 	return;
 }
@@ -385,13 +657,17 @@ sub _submit_job {
 	my ( $self, $locus, $allele_ids ) = @_;
 	my $q      = $self->{'cgi'};
 	my $params = $q->Vars;
-	$q->delete('locus');
-	$params->{'locus'} = $locus;
-	local $" = q(||);
-	$params->{'allele_id'}  = "@$allele_ids";
+
+	delete $params->{$_} foreach qw(allele_id allele_paste_list query_file list_file apply_selection);
+
+	$params->{'locus'}      = $locus;
+	$params->{'allele_ids'} = join '||', @$allele_ids;
 	$params->{'alignwidth'} = $self->{'prefs'}->{'alignwidth'};
-	my $user_info = $self->{'datastore'}->get_user_info_from_username( $self->{'username'} );
-	my $job_id    = $self->{'jobManager'}->add_job(
+
+	my $user_info =
+	  $self->{'datastore'}->get_user_info_from_username( $self->{'username'} );
+
+	my $job_id = $self->{'jobManager'}->add_job(
 		{
 			dbase_config => $self->{'instance'},
 			ip_address   => $q->remote_host,
@@ -401,6 +677,7 @@ sub _submit_job {
 			email        => $user_info->{'email'}
 		}
 	);
+
 	say $self->get_job_redirect($job_id);
 	return;
 }

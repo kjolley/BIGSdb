@@ -1,4 +1,4 @@
-/*Version: 20261013*/
+/*Version: 20261202*/
 
 :root {
 	/* backgrounds */
@@ -3654,6 +3654,41 @@ button.plugin:hover {
 	color: #484
 }
 
+
+.locus_explorer_navigation {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4em;
+	margin-top: 1em;
+	padding-top: 0.8em;
+	border-top: 1px solid currentColor;
+}
+
+.locus_explorer_navigation .locus_explorer_active {
+	font-weight: bold;
+	text-decoration: underline;
+	text-underline-offset: 0.25em;
+}
+
+.locus_explorer_summary {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(10em, 1fr));
+	gap: 0.5em 1em;
+	max-width: 45em;
+}
+
+.locus_explorer_summary dt {
+	font-weight: bold;
+}
+
+.locus_explorer_summary dd {
+	margin: 0;
+}
+
+#locus_explorer_form textarea {
+	max-width: 100%;
+	box-sizing: border-box;
+}
 
 
 .dropzone {
