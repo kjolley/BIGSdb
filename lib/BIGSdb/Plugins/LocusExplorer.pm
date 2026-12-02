@@ -21,8 +21,9 @@ package BIGSdb::Plugins::LocusExplorer;
 use strict;
 use warnings;
 use 5.010;
-use parent qw(BIGSdb::Plugin);
-use Log::Log4perl qw(get_logger);
+use parent                   qw(BIGSdb::Plugin);
+use BIGSdb::SequenceAnalysis qw(get_site_stats);
+use Log::Log4perl            qw(get_logger);
 my $logger = get_logger('BIGSdb.Plugins');
 use Bio::SeqIO;
 use constant MAX_INSTANT_RUN => 100;
@@ -47,7 +48,7 @@ sub get_attributes {
 		menutext   => 'Locus Explorer',
 		module     => 'LocusExplorer',
 		url        => "$self->{'config'}->{'doclink'}/data_analysis/locus_explorer.html",
-		version    => '1.4.3',
+		version    => '1.5.0',
 		dbtype     => 'sequences',
 		seqdb_type => 'sequences',
 		input      => 'query',
@@ -60,7 +61,7 @@ sub get_attributes {
 }
 
 sub get_initiation_values {
-	return { 'jQuery.tablesort' => 1, select2=>1 };
+	return { 'jQuery.tablesort' => 1, select2 => 1 };
 }
 
 sub get_plugin_javascript {
@@ -406,12 +407,16 @@ sub _submit_job {
 
 sub get_snp_schematic {
 	my ( $self, $locus, $seqs, $seq_file, $align_width ) = @_;
-	my $seq_count = scalar @$seqs;
-	my $pagebuffer;
+	my $seq_count  = scalar @$seqs;
+	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
+	my $records    = [ map { { sequence => $_ } } @$seqs ];
+	my $sites      = get_site_stats( $records, { data_type => $locus_info->{'data_type'} } );
+	my $std_length = scalar @$sites;
+	my $pagebuffer = q();
 	my @linebuffer;
-	my $ps         = 0;
-	my $std_length = length( $seqs->[0] );
+	my $ps = 0;
 	my $freqs;
+
 	for my $i ( 0 .. $std_length - 1 ) {
 		if ( $i % $align_width == 0 ) {
 			my $length;
@@ -422,23 +427,21 @@ sub get_snp_schematic {
 			}
 			foreach my $line (@linebuffer) {
 				( my $test = $line ) =~ tr/\&nbsp;//d;
-				next if $test eq '';
+				next if $test eq q();
 				$pagebuffer .= q(&nbsp;) x 7 . qq($line<br />\n);
 			}
 			undef @linebuffer;
 			$pagebuffer .= $self->_get_seq_ruler( $i + 1, $length, $align_width );
 			$pagebuffer .= qq(<br />\n);
 		}
-		my %nuc;
-		foreach (@$seqs) {
-			my $base = substr( $_, $i, 1 );
-			$nuc{ uc($base) }++;
+		my $counts = $sites->[$i]->{'counts'};
+		if ( keys %$counts > 1 ) {
+			$freqs->{ $i + 1 } = $counts;
+			$ps++;
 		}
-		$freqs->{ $i + 1 } = \%nuc if keys %nuc > 1;
-		$ps++                      if keys %nuc > 1;
 		my $linenumber = 0;
-		foreach my $base ( sort { $nuc{$b} <=> $nuc{$a} } ( keys(%nuc) ) ) {
-			my $prop  = $nuc{$base} / $seq_count;
+		foreach my $base ( sort { $counts->{$b} <=> $counts->{$a} || $a cmp $b } keys %$counts ) {
+			my $prop  = $counts->{$base} / $seq_count;
 			my $class = $self->_get_prop_class($prop);
 			if ($seq_file) {
 				my $pos = $i + 1;
@@ -460,9 +463,8 @@ sub get_snp_schematic {
 		next if $test eq q();
 		$pagebuffer .= q(&nbsp;) x 7 . qq($line<br />\n);
 	}
-	my $pluralps          = $ps != 1        ? 's' : '';
-	my $plural            = $seq_count != 1 ? 's' : '';
-	my $locus_info        = $self->{'datastore'}->get_locus_info($locus);
+	my $pluralps          = $ps != 1                                ? 's'          : '';
+	my $plural            = $seq_count != 1                         ? 's'          : '';
 	my $nuc_or_pep        = $locus_info->{'data_type'} eq 'peptide' ? 'amino acid' : 'nucleotide';
 	my $allele_or_variant = $locus_info->{'data_type'} eq 'peptide' ? 'variant'    : 'allele';
 	my $buffer =
@@ -820,8 +822,21 @@ sub get_freq_table {
 	$buffer .= "<h2>$heading frequencies</h2>\n";
 	say $fh "$heading frequencies";
 	say $fh '-' x length("$heading frequencies");
-	my @chars = $locus_info->{'data_type'} eq 'DNA' ? qw(A C G T -) : qw (G A L M F W K Q E S P V I C Y H R N D T -);
-	my $cols  = @chars * 2;
+
+	my @chars =
+	  $locus_info->{'data_type'} eq 'DNA'
+	  ? qw(A C G T -)
+	  : qw(G A L M F W K Q E S P V I C Y H R N D T -);
+	my %standard = map { $_ => 1 } @chars;
+	my %additional;
+	foreach my $counts ( values %$freqs ) {
+		foreach my $char ( keys %$counts ) {
+			$additional{$char} = 1 if !$standard{$char};
+		}
+	}
+	push @chars, sort keys %additional;
+
+	my $cols = @chars * 2;
 	$buffer .= q(<div class="scrollable">);
 	$buffer .= q(<table class="tablesorter" id="sortTable"><thead><tr><th rowspan="2">Position</th>)
 	  . qq(<th colspan="$cols" class="sorter-false">$heading</th></tr>);
@@ -834,28 +849,28 @@ sub get_freq_table {
 	local $" = "\t\%";
 	say $fh qq(\t\%@chars);
 	my $td = 1;
-	my $total;
-	my $first = 1;
 
-	foreach ( sort { $a <=> $b } keys(%$freqs) ) {
-		$buffer .= "<tr class=\"td$td\"><td>$_</td>";
-		print $fh $_;
-		foreach my $nuc (@chars) {
-			$freqs->{$_}->{$nuc} ||= 0;
-			$buffer .= "<td>$freqs->{$_}->{$nuc}</td>";
-			print $fh "\t$freqs->{$_}->{$nuc}";
-			$total += $freqs->{$_}->{$nuc} if $first;    #only calculate first time round
+	foreach my $position ( sort { $a <=> $b } keys %$freqs ) {
+		my $counts = $freqs->{$position};
+		my $total  = 0;
+		$total += $_ foreach values %$counts;
+		$buffer .= qq(<tr class="td$td"><td>$position</td>);
+		print $fh $position;
+
+		foreach my $char (@chars) {
+			my $count = $counts->{$char} // 0;
+			$buffer .= qq(<td>$count</td>);
+			print $fh "\t$count";
 		}
-		foreach my $nuc (@chars) {
-			$freqs->{$_}->{$nuc} ||= 0;
-			my $percent = BIGSdb::Utils::decimal_place( 100 * $freqs->{$_}->{$nuc} / $total, 2 );
+		foreach my $char (@chars) {
+			my $count   = $counts->{$char} // 0;
+			my $percent = $total ? BIGSdb::Utils::decimal_place( 100 * $count / $total, 2 ) : 0;
 			$buffer .= $percent > 0 ? qq(<td>$percent</td>) : q(<td></td>);
 			print $fh $percent > 0 ? qq(\t$percent) : qq(\t);
 		}
 		$buffer .= qq(</tr>\n);
 		print $fh qq(\n);
-		$td    = $td == 1 ? 2 : 1;
-		$first = 0;
+		$td = $td == 1 ? 2 : 1;
 	}
 	$buffer .= q(</tbody></table></div></div>);
 	close $fh;
