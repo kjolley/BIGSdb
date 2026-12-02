@@ -28,9 +28,10 @@ use BIGSdb::SequenceAnalysis qw(
   get_length_histogram
 );
 use BIGSdb::Utils;
-use JSON          qw(encode_json);
-use Time::Local   qw(timegm);
-use Log::Log4perl qw(get_logger);
+use BIGSdb::Constants qw(TEXT_FILE);
+use JSON              qw(encode_json);
+use Time::Local       qw(timegm);
+use Log::Log4perl     qw(get_logger);
 my $logger = get_logger('BIGSdb.Plugins');
 use Bio::SeqIO;
 use constant MAX_INSTANT_RUN => 100;
@@ -301,10 +302,12 @@ sub _resolve_allele_selection {
 		}
 	}
 	if (@invalid) {
+		my $count_invalid = @invalid;
 		$selection->{'error'} =
-			scalar @invalid
-		  . q( selected allele identifiers are not valid for this locus. )
-		  . q(Please check the selection.);
+		  $count_invalid == 1
+		  ? q(1 selected allele identifier is not valid for this locus. )
+		  : qq($count_invalid selected allele identifiers are not valid for this locus. );
+		$selection->{'error'} .= q(Please check the selection.);
 		return $selection;
 	}
 	$selection->{'allele_ids'} = \@selected;
@@ -804,14 +807,24 @@ sub _print_overview_downloads {
 			rows     => $self->_get_overview_chart_rows($charts)
 		}
 	);
-	say q(<div class="box" id="resultsfooter">);
-	say q(<h3>Downloads</h3><ul>);
+	my @buffer;
 	foreach my $file (@files) {
 		my $success = $self->_write_overview_file( $file->{'filename'}, $file->{'rows'} );
 		next if !$success;
-		say qq(<li><a href="/tmp/$file->{'filename'}">$file->{'label'}</a> ) . q((tab-delimited text)</li>);
+		push @buffer,
+		  $self->get_file_output(
+			{
+				filename    => $file->{'filename'},
+				description => $file->{'label'}
+			}
+		  );
 	}
-	say q(</ul></div>);
+	return if !@buffer;
+	say q(<div class="box" id="resultsfooter">);
+	say q(<h2>Downloads</h2>);
+	say q(<div class="grid scrollable">);
+	say $_ foreach @buffer;
+	say q(</div><div style="clear:both"></div></div>);
 	return;
 }
 
@@ -1559,8 +1572,16 @@ sub get_freq_table {
 	}
 	$buffer .= q(</tbody></table></div></div>);
 	close $fh;
-	$buffer .= q(<div class="box" id="resultsfooter"><p>Download: )
-	  . qq(<a href="/tmp/$temp.txt">Tab-delimited text format</a></p></div>);
+	$buffer .= q(<div class="box" id="resultsfooter">);
+	$buffer .= q(<h2>Downloads</h2>);
+	$buffer .= q(<div class="grid scrollable">);
+	$buffer .= $self->get_file_output(
+		{
+			filename    => "$temp.txt",
+			description => 'Residue frequencies'
+		}
+	);
+	$buffer .= q(</div><div style="clear:both"></div></div>);
 	return ( $buffer, "$temp.txt" );
 }
 1;

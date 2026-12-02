@@ -21,6 +21,7 @@ use strict;
 use warnings;
 use 5.010;
 use BIGSdb::Exceptions;
+use BIGSdb::Utils;
 use Try::Tiny;
 use Log::Log4perl qw(get_logger);
 my $logger = get_logger('BIGSdb.Page');
@@ -286,10 +287,8 @@ sub create_anonymous_guid {
 
 	# Reuse a GUID created earlier in this request.
 	return $self->{'new_guid'} if $self->{'new_guid'};
-
 	$guid = $self->{'prefstore'}->get_new_guid;
 	$self->{'new_guid'} = $guid;
-
 	push @{ $self->{'cookies'} },
 	  $q->cookie(
 		-name     => 'guid',
@@ -298,7 +297,6 @@ sub create_anonymous_guid {
 		-httponly => 1,
 		-secure   => $self->{'config'}->{'secure_cookies'} ? 1 : 0
 	  );
-
 	return $guid;
 }
 
@@ -711,7 +709,6 @@ sub print_page_content {
 	} elsif ( !$self->{'error'} ) {
 		$self->initiate_prefs;
 		$self->initiate_view( $self->{'username'} );
-
 		$q->charset('UTF-8');
 		my $page = $q->param('page');
 		if ( defined $self->{'instance'} && $self->{"$self->{'instance'}_no_cache_loci_schemes"}
@@ -795,7 +792,6 @@ sub print_page_content {
 			  . qq(style="max-width:${main_max_width_style}">);
 			$self->_print_button_panel;
 			say qq(<script>var max_width=${main_max_width}</script>);
-
 			$self->print_content;
 			say q(<div id="modal_overlay"></div>);
 			say q(</div></div>);
@@ -2147,7 +2143,6 @@ sub get_old_version_filter {
 	}
 	return $self->{'cgi'}
 	  ->checkbox( -name => 'include_old', -id => 'include_old', -label => 'Include old record versions' );
-
 }
 
 sub get_isolate_publication_filter {
@@ -2236,7 +2231,6 @@ sub get_project_filter {
 sub get_sequence_methods {
 	my ($self) = @_;
 	return $self->{'cache'}->{'sequence_methods'} if $self->{'cache'}->{'sequence_methods'};
-
 	my @methods;
 	my @files;
 	if ( $self->{'config_dir'} ) {
@@ -3032,7 +3026,6 @@ sub isolate_exists {
 			}
 			return $self->{'cache'}->{'isolate_id_exists'}->{$id};
 		}
-
 	}
 	if ( $options->{'has_seqbin'} ) {
 		return $self->{'datastore'}->run_query(
@@ -3070,7 +3063,6 @@ sub initiate_prefs {
 	my $field_prefs        = {};
 	my $scheme_field_prefs = {};
 	my $guid               = $self->get_guid;
-
 	try {
 		$self->{'prefstore'}->update_datestamp($guid)
 		  if $guid;
@@ -3100,7 +3092,6 @@ sub initiate_prefs {
 		  if !grep { $self->{'pref_requirements'}->{$_} } qw(general main_display isolate_display analysis query_field);
 		return if !$self->{'prefstore'};
 		my $dbname = $self->{'system'}->{'db'};
-
 		if ($guid) {
 			my $requirements = $self->{'pref_requirements'};
 			if (   $requirements->{'query_field'}
@@ -3111,12 +3102,10 @@ sub initiate_prefs {
 				$field_prefs        = $self->{'prefstore'}->get_all_field_prefs( $guid, $dbname );
 				$scheme_field_prefs = $self->{'prefstore'}->get_all_scheme_field_prefs( $guid, $dbname );
 			}
-
 			if ( $requirements->{'general'} ) {
 				$general_prefs = $self->{'prefstore'}->get_all_general_prefs( $guid, $dbname ) // {};
 			}
 		}
-
 		if ( $self->{'pref_requirements'}->{'general'} ) {
 			$self->_initiate_general_prefs($general_prefs);
 		}
@@ -3218,7 +3207,6 @@ sub _initiate_seqdefdb_prefs {
 		$guid
 	  ? $self->{'prefstore'}->get_all_scheme_prefs( $guid, $dbname )
 	  : {};
-
 	my $set_id      = $self->get_set_id;
 	my $schemes     = $self->{'datastore'}->get_scheme_list( { set_id => $set_id } );
 	my $scheme_info = $self->{'datastore'}->get_all_scheme_info;
@@ -3662,7 +3650,6 @@ sub get_ids_from_pasted_list {
 			next if $id =~ /^\s*$/x;
 			$id         =~ s/^\s*//x;
 			$id         =~ s/\s*$//x;
-
 			if ( BIGSdb::Utils::is_int($id) && $self->isolate_exists( $id, $options ) ) {
 				push @cleaned_ids, $id;
 			} else {
@@ -4049,7 +4036,6 @@ sub print_warning {
 	if ( $options->{'detail'} ) {
 		say qq(<p class="outcome_detail">$options->{'detail'}</p>);
 	}
-
 	say q(</div></div>);
 	return;
 }
@@ -4267,5 +4253,58 @@ sub is_https {
 	return ( $ENV{'HTTPS'} && $ENV{'HTTPS'} =~ /^(on|1)$/ix )
 	  || ( $ENV{'HTTP_X_FORWARDED_PROTO'}
 		&& $ENV{'HTTP_X_FORWARDED_PROTO'} eq 'https' );
+}
+
+sub get_file_output {
+	my ( $self, $options ) = @_;
+	my $filename    = $options->{'filename'};
+	my $description = $options->{'description'} // $filename;
+	my $comments    = $options->{'comments'};
+	my $url         = $options->{'url'} // "/tmp/$filename";
+	my %icons       = (
+		txt   => TEXT_FILE,
+		tsv   => TEXT_FILE,
+		xlsx  => EXCEL_FILE,
+		png   => IMAGE_FILE,
+		svg   => IMAGE_FILE,
+		fas   => FASTA_FILE,
+		fasta => FASTA_FILE,
+		xmfa  => FASTA_FILE,
+		aln   => ALIGN_FILE,
+		align => ALIGN_FILE,
+		json  => CODE_FILE,
+		zip   => ARCHIVE_FILE
+	);
+	my $file_type = 'misc';
+	if ( $filename =~ /\.([a-z]+)$/ix ) {
+		$file_type = lc $1;
+	}
+	my $icon          = $icons{$file_type} // MISC_FILE;
+	my $is_image_file = $file_type eq 'png' || $file_type eq 'svg';
+	my $class         = $is_image_file ? 'image_file_output' : 'file_output';
+	my $buffer        = qq(<div class="$class"><a href="$url">);
+	$buffer .= q(<div>) if $is_image_file;
+	$buffer .=
+		qq(<span style="float:left;margin-right:1em">$icon</span></a>)
+	  . q(<div style="width:90%;margin:5px 0;vertical-align:middle">)
+	  . qq(<a href="$url">$description</a>);
+	$buffer .= qq( - $comments) if $comments;
+	my $size = -s "$self->{'config'}->{'tmp_dir'}/$filename" // 0;
+
+	if ( $size > 1024 * 1024 ) {
+		my $size_in_MB = BIGSdb::Utils::decimal_place( $size / ( 1024 * 1024 ), 1 );
+		$buffer .= qq( ($size_in_MB MB));
+	}
+	$buffer .= q(</div>);
+	if ($is_image_file) {
+		$buffer .=
+			q(</div><div style="margin-top:1em;text-align:center">)
+		  . qq(<a href="$url" data-lightbox="lightbox-1" )
+		  . qq(data-title="$description"><img src="$url" alt="" )
+		  . q(style="max-width:280px;max-height:200px;border:1px dashed black" /></a>)
+		  . q(<p><span class="comment">(click to enlarge)</span></p></div>);
+	}
+	$buffer .= q(</div>);
+	return $buffer;
 }
 1;

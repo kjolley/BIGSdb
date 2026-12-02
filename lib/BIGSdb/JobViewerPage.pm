@@ -287,8 +287,7 @@ sub _print_notification_form {
 	return if !$self->{'config'}->{'smtp_server'};
 	return if $job->{'stop_time'};
 	my $can_modify = $self->_can_user_cancel_job($job);
-
-	my $q = $self->{'cgi'};
+	my $q          = $self->{'cgi'};
 	if ( $q->param('Update') ) {
 		if ($can_modify) {
 			$self->_update_notifications( $job->{'id'} );
@@ -414,53 +413,20 @@ sub _print_output {
 	say $job->{'message_html'} if $job->{'message_html'};
 	my @buffer;
 	my $include_in_tar = 0;
-	foreach my $description ( sort keys(%$output) ) {
+	foreach my $description ( sort keys %$output ) {
 		my ( $link_text, $comments ) = split /\|/x, $description;
 		$link_text =~ s/^\d{2}_//x;    #Descriptions can start with 2 digit number for ordering
-		my %icons = (
-			txt   => TEXT_FILE,
-			tsv   => TEXT_FILE,
-			xlsx  => EXCEL_FILE,
-			png   => IMAGE_FILE,
-			svg   => IMAGE_FILE,
-			fas   => FASTA_FILE,
-			fasta => FASTA_FILE,
-			xmfa  => FASTA_FILE,
-			aln   => ALIGN_FILE,
-			align => ALIGN_FILE,
-			json  => CODE_FILE,
-			zip   => ARCHIVE_FILE
-		);
-		my $url       = qq(/tmp/$output->{$description});
-		my $file_type = 'misc';
-		if ( $url =~ /\.([A-z]+)$/x ) {
-			$file_type = $1;
-		}
-		my $icon = $icons{$file_type} // MISC_FILE;
-		my $is_image_file = $output->{$description} =~ /\.png$/x || $output->{$description} =~ /\.svg$/x;
-		my $class = $is_image_file ? 'image_file_output' : 'file_output';
-		my $text = qq(<div class="$class"><a href="$url">);
-		$text.= q(<div>) if $is_image_file;
-		$text  .= qq(<span style="float:left;margin-right:1em">$icon</span></a>)
-		  . qq(<div style="width:90%;margin:5px 0;vertical-align:middle"><a href="$url">$link_text</a>);
-		$text .= qq( - $comments) if $comments;
-		my $size = -s qq($self->{'config'}->{'tmp_dir'}/$output->{$description}) // 0;
-		if ( $size > ( 1024 * 1024 ) ) {    #1Mb
-			my $size_in_MB = BIGSdb::Utils::decimal_place( $size / ( 1024 * 1024 ), 1 );
-			$text .= qq( ($size_in_MB MB));
-		}
-		$text .= q(</div>);
-		$include_in_tar++ if $size < ( 10 * 1024 * 1024 );    #10MB
-		if ( $is_image_file ) {
-			$text .=
-				q(</div><div style="margin-top:1em;text-align:center">)
-			  . qq(<a href="/tmp/$output->{$description}" data-lightbox="lightbox-1"  )
-			  . qq(data-title="$link_text"><img src="/tmp/$output->{$description}" alt="" )
-			  . q(style="max-width:280px;max-height:200px;border:1px dashed black" /></a>)
-			  .q(<p><span class="comment">(click to enlarge)</span></p></div>);
-		}
-		$text .= q(</div>);
-		push @buffer, $text;
+		my $filename = $output->{$description};
+		push @buffer,
+		  $self->get_file_output(
+			{
+				filename    => $filename,
+				description => $link_text,
+				comments    => $comments
+			}
+		  );
+		my $size = -s "$self->{'config'}->{'tmp_dir'}/$filename" // 0;
+		$include_in_tar++ if $size < 10 * 1024 * 1024;
 	}
 	my $tar_msg =
 	  $include_in_tar < ( keys %$output )
