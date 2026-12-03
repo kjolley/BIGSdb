@@ -208,7 +208,7 @@ sub add_job {
 sub _get_status {
 	my ( $self, $params, $fingerprint ) = @_;
 	return 'started' if $params->{'mark_started'};
-	my $duplicate_job  = $self->_get_duplicate_job_id( $fingerprint, $params->{'username'}, $params->{'ip_address'} );
+	my $duplicate_job  = $self->_get_duplicate_job_id( $fingerprint, $params );
 	my $quota_exceeded = $self->_is_quota_exceeded($params);
 	my $status;
 	if ($duplicate_job) {
@@ -289,11 +289,21 @@ sub _is_quota_exceeded {
 }
 
 sub _get_duplicate_job_id {
-	my ( $self, $fingerprint, $username, $ip_address ) = @_;
-	my $qry              = q(SELECT id FROM jobs WHERE fingerprint=? AND (status='started' OR status='submitted') AND );
-	my $check_ip_address = ( $self->{'system'}->{'read_access'} eq 'public' && !$self->_jobs_require_login );
+	my ( $self, $fingerprint, $params ) = @_;
+	my $qry =
+		q(SELECT id FROM jobs WHERE fingerprint=? AND )
+	  . q(dbase_config=? AND module=? AND )
+	  . q(status IN ('started','submitted') AND );
+	my $check_ip_address = $self->{'system'}->{'read_access'} eq 'public'
+	  && !$self->_jobs_require_login;
 	$qry .= $check_ip_address ? 'ip_address=?' : 'username=?';
-	return $self->_run_query( $qry, [ $fingerprint, ( $check_ip_address ? $ip_address : $username ) ] );
+	return $self->_run_query(
+		$qry,
+		[
+			$fingerprint,        $params->{'dbase_config'},
+			$params->{'module'}, $check_ip_address ? $params->{'ip_address'} : $params->{'username'}
+		]
+	);
 }
 
 sub _jobs_require_login {
