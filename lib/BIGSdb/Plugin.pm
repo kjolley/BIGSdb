@@ -206,7 +206,16 @@ sub print_content {
 		$self->print_bad_status( { message => q(Invalid (or no) plugin called.), navbar => 1 } );
 		return;
 	}
-	my $att    = $self->{'pluginManager'}->get_plugin_attributes($plugin_name);
+	my $att = $self->{'pluginManager'}->get_plugin_attributes($plugin_name);
+	if ( $att->{'internal_job'} ) {
+		$self->print_bad_status(
+			{
+				message => q(This plugin is not available for direct execution.),
+				navbar  => 1
+			}
+		);
+		return;
+	}
 	my $dbtype = $self->{'system'}->{'dbtype'};
 	if ( $att->{'dbtype'} !~ /$dbtype/x ) {
 		say q(<h1>Incompatible plugin</h1>);

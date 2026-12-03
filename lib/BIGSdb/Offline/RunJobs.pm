@@ -1,5 +1,5 @@
 #Written by Keith Jolley
-#Copyright (c) 2011-2025, University of Oxford
+#Copyright (c) 2011-2026, University of Oxford
 #E-mail: keith.jolley@biology.ox.ac.uk
 #
 #This file is part of Bacterial Isolate Genome Sequence Database (BIGSdb).
@@ -95,8 +95,7 @@ sub run_script {
 		exit;
 	}
 	my $err =
-	  $self->{'jobManager'}->update_job_status( $job_id, { status => 'started', start_time => 'now', pid => $$ } )
-	  ;
+	  $self->{'jobManager'}->update_job_status( $job_id, { status => 'started', start_time => 'now', pid => $$ } );
 	if ($err) {
 		$self->{'logger'}->error($err);
 		exit;
@@ -108,7 +107,6 @@ sub run_script {
 	$self->{'system'}->{'set_id'} = $params->{'set_id'};
 	$self->{'curate'} = 1 if $params->{'curate'};
 	$self->initiate_view( $job->{'username'} );
-
 	my $attributes = $self->{'pluginManager'}->get_plugin_attributes( $job->{'module'} );
 
 	if ( ( $attributes->{'language'} // q() ) eq 'Python' ) {
@@ -166,7 +164,9 @@ sub _python_plugins_enabled {
 sub _notify_user {
 	my ( $self, $job_id ) = @_;
 	return if !$self->{'config'}->{'smtp_server'};
-	my $job    = $self->{'jobManager'}->get_job($job_id);
+	my $job        = $self->{'jobManager'}->get_job($job_id);
+	my $attributes = $self->{'pluginManager'}->get_plugin_attributes( $job->{'module'} );
+	return if $attributes && $attributes->{'internal_job'};
 	my $params = $self->{'jobManager'}->get_job_params($job_id);
 	return if !$params->{'enable_notifications'};
 	my $address = Email::Valid->address( $params->{'email'} );

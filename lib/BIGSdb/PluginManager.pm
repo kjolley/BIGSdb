@@ -181,6 +181,7 @@ sub get_plugin_categories {
 	  )
 	{
 		my $attr = $self->{'attributes'}->{$_};
+		next if $attr->{'internal_job'};
 		next if $attr->{'section'} !~ /$section/x;
 		next if $attr->{'dbtype'}  !~ /$dbtype/x;
 		next
@@ -274,6 +275,7 @@ sub get_appropriate_plugin_names {
 	{
 		next if $restricted->{$plugin};
 		my $attr = $self->{'attributes'}->{$plugin};
+		next if $attr->{'internal_job'};
 		next if !$self->_has_required_item( $attr->{'requires'} );
 		next if !$self->_matches_required_fields( $attr->{'requires'} );
 		next if !$self->_has_required_genome( $attr->{'requires'}, $options );

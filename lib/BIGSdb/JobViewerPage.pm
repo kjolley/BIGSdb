@@ -354,6 +354,10 @@ sub print_content {
 	my ($self) = @_;
 	my $q      = $self->{'cgi'};
 	my $id     = $q->param('id');
+	if ( defined $id && $self->_is_internal_job($id) ) {
+		$self->print_bad_status( { message => q(This job is managed by an interactive analysis plugin.) } );
+		return;
+	}
 	if ( $q->param('ajax') ) {
 		$self->_ajax( scalar $q->param('ajax'), $id );
 		return;
@@ -399,6 +403,16 @@ sub print_content {
 		say q(<p>Please note that job results will not be stored on the server indefinitely.</p></div>);
 	}
 	return;
+}
+
+sub _is_internal_job {
+	my ( $self, $job_id ) = @_;
+	my $job = $self->{'jobManager'}->get_job($job_id);
+	return if !$job || !$job->{'module'};
+	return if !$self->{'pluginManager'}->is_plugin( $job->{'module'} );
+	my $attributes =
+	  $self->{'pluginManager'}->get_plugin_attributes( $job->{'module'} );
+	return $attributes->{'internal_job'} ? 1 : 0;
 }
 
 sub _print_output {
