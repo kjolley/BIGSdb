@@ -25,8 +25,12 @@ use BIGSdb::Exceptions;
 use Try::Tiny;
 use Config::Tiny;
 use Digest::MD5;
-use Time::HiRes   qw(sleep);
-use Log::Log4perl qw(get_logger);
+use JSON                   qw(encode_json decode_json);
+use IO::Compress::Gzip     qw(gzip $GzipError);
+use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
+use DBD::Pg                qw(PG_BYTEA);
+use Time::HiRes            qw(sleep);
+use Log::Log4perl          qw(get_logger);
 my $logger = get_logger('BIGSdb.Job');
 use constant DBASE_QUOTA_EXCEEDED => 1;
 use constant USER_QUOTA_EXCEEDED  => 2;
@@ -186,13 +190,18 @@ sub add_job {
 			my $sql = $self->{'db'}->prepare('INSERT INTO loci (job_id,locus) VALUES (?,?)');
 			$sql->execute( $id, $_ ) foreach @{ $params->{'loci'} };
 		}
+		if ( ref $params->{'data'} eq 'HASH' ) {
+			foreach my $key ( sort keys %{ $params->{'data'} } ) {
+				$self->_store_job_data( $id, $key, $params->{'data'}->{$key} );
+			}
+		}
 	};
 	if ($@) {
 		$logger->error($@);
 		$self->{'db'}->rollback;
-	} else {
-		$self->{'db'}->commit;
+		return;
 	}
+	$self->{'db'}->commit;
 	return $id;
 }
 
@@ -402,7 +411,6 @@ sub update_job_status {
 		}
 		last;
 	}
-
 	return if ( $status_hash->{'status'} // '' ) eq 'failed';
 	my $job = $self->get_job_status($job_id);
 	if ( $job->{'status'} && $job->{'status'} eq 'cancelled' || $job->{'cancel'} ) {
@@ -443,7 +451,6 @@ sub get_job_status {
 	my $status =
 	  $self->_run_query( 'SELECT status,cancel,pid FROM jobs WHERE id=?', $job_id, { fetch => 'row_hashref' } );
 	eval { $self->{'db'}->commit };    #Prevent idle in transaction table lock.
-
 	return $status;
 }
 
@@ -710,6 +717,76 @@ sub purge_old_jobs {
 		$self->{'db'}->rollback;
 	} else {
 		$self->{'db'}->commit;
+	}
+	return;
+}
+
+sub set_job_data {
+	my ( $self, $job_id, $key, $data ) = @_;
+	eval {
+		$self->_store_job_data( $job_id, $key, $data );
+		$self->{'db'}->commit;
+	};
+	if ($@) {
+		my $error = $@;
+		$self->{'db'}->rollback;
+		$logger->error($error);
+		BIGSdb::Exception::Data->throw('Cannot store job data');
+	}
+	return;
+}
+
+sub get_job_data {
+	my ( $self, $job_id, $key ) = @_;
+	my $compressed = $self->_run_query( 'SELECT data FROM job_data WHERE (job_id,key)=(?,?)', [ $job_id, $key ] );
+	return if !defined $compressed;
+	return $self->_decode_job_data($compressed);
+}
+
+sub _store_job_data {
+	my ( $self, $job_id, $key, $data ) = @_;
+	my $compressed = $self->_encode_job_data($data);
+	my $sql        = $self->{'db'}->prepare( 'INSERT INTO job_data (job_id,key,data) VALUES (?,?,?) '
+		  . 'ON CONFLICT (job_id,key) DO UPDATE SET data=EXCLUDED.data' );
+	$sql->bind_param( 1, $job_id );
+	$sql->bind_param( 2, $key );
+	$sql->bind_param( 3, $compressed, { pg_type => PG_BYTEA } );
+	$sql->execute;
+	return;
+}
+
+sub _encode_job_data {
+	my ( $self, $data ) = @_;
+	my $json = encode_json($data);
+	my $compressed;
+	gzip \$json => \$compressed
+	  or BIGSdb::Exception::Data->throw("Cannot compress job data: $GzipError");
+	return $compressed;
+}
+
+sub _decode_job_data {
+	my ( $self, $compressed ) = @_;
+	my $json;
+	gunzip \$compressed => \$json
+	  or BIGSdb::Exception::Data->throw("Cannot decompress job data: $GunzipError");
+	return decode_json($json);
+}
+
+sub delete_job_data {
+	my ( $self, $job_id, $key ) = @_;
+	eval {
+		if ( defined $key ) {
+			$self->{'db'}->do( 'DELETE FROM job_data WHERE (job_id,key)=(?,?)', undef, $job_id, $key );
+		} else {
+			$self->{'db'}->do( 'DELETE FROM job_data WHERE job_id=?', undef, $job_id );
+		}
+		$self->{'db'}->commit;
+	};
+	if ($@) {
+		my $error = $@;
+		$self->{'db'}->rollback;
+		$logger->error($error);
+		BIGSdb::Exception::Data->throw('Cannot delete job data');
 	}
 	return;
 }
