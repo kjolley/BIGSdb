@@ -514,6 +514,7 @@ sub add_job {
 
 sub update_job {
 	my ( $self, $job_id, $options ) = @_;
+	return if !defined $job_id;
 	return
 	  if !$self->{'config'}->{'jobs_db'} || !$self->{'options'}->{'mark_job'} || !$self->{'config'}->{'record_scripts'};
 	$self->initiate_job_manager                                               if $options->{'temp_init'};
