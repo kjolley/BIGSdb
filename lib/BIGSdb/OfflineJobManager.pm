@@ -321,6 +321,7 @@ sub cancel_job {
 
 sub update_job_output {
 	my ( $self, $job_id, $output_hash ) = @_;
+	return if !defined $job_id;
 	if ( ref $output_hash ne 'HASH' ) {
 		$logger->error('output hash not passed as a ref');
 		BIGSdb::Exception::Data->throw('output hash not passed as a ref');
@@ -364,6 +365,7 @@ sub update_job_output {
 
 sub update_job_status {
 	my ( $self, $job_id, $status_hash, $options ) = @_;
+	return if !defined $job_id;
 	if ( ref $status_hash ne 'HASH' ) {
 		$logger->error('status hash not passed as a ref');
 		BIGSdb::Exception::Data->throw('status hash not passed as a ref');

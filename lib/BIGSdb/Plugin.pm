@@ -87,6 +87,9 @@ JS
 
 sub get_job_redirect {
 	my ( $self, $job_id ) = @_;
+	return $self->print_bad_status(
+		{ message => 'The job could not be submitted. Please try again later.', get_only => 1 } )
+	  if !defined $job_id;
 	my $buffer = <<"REDIRECT";
 <div class="box" id="resultspanel">
 <p>This job has been submitted to the queue.</p>
@@ -177,7 +180,6 @@ sub print_page_content {
 	my ($self)      = @_;
 	my $q           = $self->{'cgi'};
 	my $plugin_name = $q->param('name');
-
 	if ( $plugin_name && $self->{'pluginManager'}->is_plugin($plugin_name) ) {
 		my $attributes = $self->{'pluginManager'}->get_plugin_attributes($plugin_name);
 		if ( ( $attributes->{'language'} // q() ) eq 'Perl' ) {
@@ -190,7 +192,6 @@ sub print_page_content {
 			  if $self->{'new_guid'};
 		}
 	}
-
 	$self->SUPER::print_page_content;
 	return;
 }
@@ -465,7 +466,6 @@ sub print_composite_fields_fieldset {
 		-multiple => 'true',
 		-class    => 'multiselect'
 	);
-
 	say q(</fieldset>);
 	$self->{'composite_fieldset'} = 1;
 	return;

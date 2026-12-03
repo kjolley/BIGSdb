@@ -51,7 +51,7 @@ sub get_attributes {
 		buttontext          => 'PlasmidFinder',
 		menutext            => 'PlasmidFinder',
 		module              => 'PlasmidFinder',
-		version             => '1.1.1',
+		version             => '1.1.2',
 		dbtype              => 'isolates',
 		section             => 'analysis,isolate_info,postquery',
 		input               => 'query',
@@ -79,7 +79,6 @@ sub run {
 	my $q      = $self->{'cgi'};
 	my $title  = $self->get_title;
 	say qq(<h1>$title</h1>);
-
 	if ( $q->param('submit') ) {
 		my @ids = $q->multi_param('isolate_id');
 		my ( $pasted_cleaned_ids, $invalid_ids ) =
@@ -143,7 +142,8 @@ sub run {
 				isolates     => \@ids,
 			}
 		);
-		$self->{'jobManager'}->update_job_status( $job_id, { message_html => $message_html } ) if $message_html;
+		$self->{'jobManager'}->update_job_status( $job_id, { message_html => $message_html } )
+		  if defined $job_id && $message_html;
 		say $self->get_job_redirect($job_id);
 		return;
 	}
@@ -204,7 +204,6 @@ sub run_job {
 			}
 		}
 	}
-
 	if ( !$self->{'config'}->{'plasmidfinder_db_path'} ) {
 		$logger->error('plasmidfinder_db_path has not been set.');
 		return;
@@ -213,7 +212,6 @@ sub run_job {
 		$logger->error("plasmidfinder_db_path $self->{'config'}->{'plasmidfinder_db_path'} does not exist.");
 		return;
 	}
-
 	my $version = $self->_get_version;
 	my $tmp_dir = "$self->{'config'}->{'secure_tmp_dir'}/$job_id";
 	mkdir $tmp_dir;
@@ -239,12 +237,11 @@ sub run_job {
 		$self->{'jobManager'}->update_job_status( $job_id, { stage => $message } );
 		my $assembly_file_path = $self->make_assembly_file( $job_id, $isolate_id );
 		( my $assembly_filename = $assembly_file_path ) =~ s/.+\///x;
-
 		my $error_file = "$tmp_dir/${isolate_id}_error.log";
-
 		move( $assembly_file_path, $tmp_dir );
 		my $json_file = "${isolate_id}.json";
 		my $cmd;
+
 		if ( $self->{'config'}->{'plasmidfinder_docker'} == 1 ) {
 			$cmd =
 				qq(docker run -u "\$(id -u):\$(id -g)" --rm -v plasmidfinder_db_path:/database -v ${tmp_dir}:/workdir )
@@ -255,7 +252,6 @@ sub run_job {
 			  . qq(-o ${tmp_dir} -j ${tmp_dir}/$json_file);
 		}
 		eval { system(qq($cmd 1>/dev/null 2>$error_file)); };
-
 		my $error_ref = BIGSdb::Utils::slurp($error_file);
 		if ( $! || $$error_ref ) {
 			$logger->error("$$error_ref Command: $cmd");
@@ -284,7 +280,6 @@ sub run_job {
 					  $self->{'datastore'}
 					  ->run_query( 'SELECT original_designation FROM sequence_bin WHERE id=?', $region->{'query_id'} );
 					$region->{'original_designation'} = $orig_designation // q();
-
 					if ( $region->{'ref_acc'} ) {
 						$region->{'ref_acc'} =
 							qq(<a href="https://www.ncbi.nlm.nih.gov/nuccore/$region->{'ref_acc'}" target="blank_">)
@@ -297,7 +292,6 @@ sub run_job {
 						qq(<tr class="td$td"><td>)
 					  . qq(<a href="$params->{'script_name'}?db=$self->{'instance'}&amp;page=info&amp;)
 					  . qq(id=$isolate_id" target="blank_">$isolate_id</a></td><td>$isolate</td><td>@row</td></tr>);
-
 					if ( @$isolate_ids == 1 ) {
 						$td = $td == 1 ? 2 : 1;
 					}
@@ -454,7 +448,6 @@ sub _print_interface {
 	} else {
 		$selected_ids = [];
 	}
-
 	say q(<div class="box" id="queryform"><p>This tool will run PlasmidFinder against selected genome assembles )
 	  . q(and produce the results in JSON format.</p>);
 	if ( !$self->{'config'}->{'plasmidfinder_noweb'}
@@ -503,7 +496,6 @@ sub _get_version {
 		$cmd = qq($self->{'config'}->{'plasmidfinder_path'}  -v > $temp_file 2>&1);
 	}
 	eval { system( ($cmd) ) };
-
 	my $out = BIGSdb::Utils::slurp($temp_file);
 	unlink $temp_file;
 	if ( $$out =~ /^\d+\./x ) {
@@ -518,5 +510,4 @@ sub get_title {
 	my $desc = $self->get_db_description( { formatted => 1 } );
 	return "PlasmidFinder - $desc";
 }
-
 1;

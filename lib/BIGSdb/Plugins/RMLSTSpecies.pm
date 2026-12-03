@@ -56,7 +56,7 @@ sub get_attributes {
 		buttontext  => 'rMLST species id',
 		menutext    => 'Species identification',
 		module      => 'RMLSTSpecies',
-		version     => '2.3.3',
+		version     => '2.3.4',
 		dbtype      => 'isolates',
 		section     => 'isolate_info,analysis,postquery',
 		input       => 'query',
@@ -72,9 +72,9 @@ sub get_attributes {
 }
 
 sub requires_guid {
-    my ($self) = @_;
-    my $q = $self->{'cgi'};
-    return $q->param('submit') && $self->_rmlst_scheme_exists ? 1 : 0;
+	my ($self) = @_;
+	my $q = $self->{'cgi'};
+	return $q->param('submit') && $self->_rmlst_scheme_exists ? 1 : 0;
 }
 
 sub run {
@@ -150,7 +150,8 @@ sub run {
 				isolates     => \@ids,
 			}
 		);
-		$self->{'jobManager'}->update_job_status( $job_id, { message_html => $message_html } ) if $message_html;
+		$self->{'jobManager'}->update_job_status( $job_id, { message_html => $message_html } )
+		  if defined $job_id && $message_html;
 		say $self->get_job_redirect($job_id);
 		return;
 	}
@@ -163,7 +164,6 @@ sub run_job {
 	if ( $self->_check_oauth ) {
 		BIGSdb::Exception::Plugin->throw('OAuth authentication to rMLST database has failed.');
 	}
-
 	$self->{'exit'} = 0;
 	local @SIG{qw (INT TERM HUP)} = ( sub { $self->{'exit'} = 1 } ) x 3;
 	my $isolate_ids  = $self->{'jobManager'}->get_job_isolates($job_id);
@@ -604,7 +604,6 @@ sub _check_oauth {
 			access_token  => $self->{'config'}->{'rmlst_access_token'},
 			access_secret => $self->{'config'}->{'rmlst_access_secret'}
 		);
-
 	} catch {
 		if ( $_->isa('BIGSdb::Exception::Authentication') ) {
 			$logger->error("OAuth exception: $_");

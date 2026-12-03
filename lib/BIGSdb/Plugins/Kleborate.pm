@@ -51,7 +51,7 @@ sub get_attributes {
 		buttontext          => 'Kleborate',
 		menutext            => 'Kleborate',
 		module              => 'Kleborate',
-		version             => '1.1.3',
+		version             => '1.1.4',
 		dbtype              => 'isolates',
 		section             => 'analysis,isolate_info,postquery',
 		input               => 'query',
@@ -150,7 +150,8 @@ sub run {
 				isolates     => \@ids,
 			}
 		);
-		$self->{'jobManager'}->update_job_status( $job_id, { message_html => $message_html } ) if $message_html;
+		$self->{'jobManager'}->update_job_status( $job_id, { message_html => $message_html } )
+		  if defined $job_id && $message_html;
 		say $self->get_job_redirect($job_id);
 		return;
 	}
@@ -175,7 +176,6 @@ sub run_job {
 	my $i           = 0;
 	my $progress    = 0;
 	my $text_file   = "$self->{'config'}->{'tmp_dir'}/$job_id.txt";
-
 	my $table_html;
 	my $td = 1;
 
@@ -184,7 +184,6 @@ sub run_job {
 		return;
 	}
 	my $major_version = $self->_get_kleborate_major_version;
-
 	foreach my $isolate_id (@$isolate_ids) {
 		$i++;
 		$progress = int( $i / @$isolate_ids * 100 );
@@ -216,7 +215,6 @@ sub run_job {
 			);
 			$out_file = $out_files{$preset};
 		}
-
 		my $exit_code = system($cmd);
 		if ( !-e $out_file ) {
 			$logger->error('Kleborate did not produce an output file.');
@@ -256,7 +254,6 @@ sub run_job {
 			unlink $assembly_file;
 			rmtree "$self->{'config'}->{'secure_tmp_dir'}/$job_id";
 		}
-
 		last if $self->{'exit'};
 	}
 	if ( -e $text_file ) {

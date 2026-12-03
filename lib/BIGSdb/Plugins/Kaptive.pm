@@ -29,7 +29,6 @@ use File::Path qw(make_path rmtree);
 use JSON;
 use Encode qw(decode_utf8);
 use File::Copy;
-
 use Log::Log4perl qw(get_logger);
 my $logger = get_logger('BIGSdb.Plugins');
 use constant MAX_RECORDS => 1000;
@@ -59,7 +58,7 @@ sub get_attributes {
 		buttontext          => 'Kaptive',
 		menutext            => 'Kaptive',
 		module              => 'Kaptive',
-		version             => '1.0.4',
+		version             => '1.0.5',
 		dbtype              => 'isolates',
 		section             => 'analysis,isolate_info,postquery',
 		input               => 'query',
@@ -120,7 +119,6 @@ sub run {
 	my $title  = $self->get_title;
 	say qq(<h1>$title</h1>);
 	return if $self->_check_dbs;
-
 	if ( $q->param('submit') ) {
 		my @ids = $q->multi_param('isolate_id');
 		my ( $pasted_cleaned_ids, $invalid_ids ) =
@@ -189,7 +187,8 @@ sub run {
 				isolates     => \@ids,
 			}
 		);
-		$self->{'jobManager'}->update_job_status( $job_id, { message_html => $message_html } ) if $message_html;
+		$self->{'jobManager'}->update_job_status( $job_id, { message_html => $message_html } )
+		  if defined $job_id && $message_html;
 		say $self->get_job_redirect($job_id);
 		return;
 	}
@@ -211,7 +210,6 @@ sub run {
 				return;
 			}
 		}
-
 	}
 	$self->_print_info_panel;
 	$self->_print_interface;
@@ -356,11 +354,10 @@ sub run_job {
 	my $i           = 0;
 	my $progress    = 0;
 	my $td          = 1;
-
-	my $version    = $self->_get_kaptive_version;
-	my @dbs        = split /\s*,\s*/x, $self->{'system'}->{'kaptive_dbs'};
-	my $labelfield = ucfirst( $self->{'system'}->{'labelfield'} );
-	my $db_names   = DB_NAMES;
+	my $version     = $self->_get_kaptive_version;
+	my @dbs         = split /\s*,\s*/x, $self->{'system'}->{'kaptive_dbs'};
+	my $labelfield  = ucfirst( $self->{'system'}->{'labelfield'} );
+	my $db_names    = DB_NAMES;
 
 	foreach my $isolate_id (@$isolate_ids) {
 		my $isolate_data = {};
@@ -370,13 +367,11 @@ sub run_job {
 		$self->{'jobManager'}->update_job_status( $job_id, { stage => $message } );
 		my $assembly_file = $self->make_assembly_file( $job_id, $isolate_id );
 		my $output_num    = 11;
-
 		foreach my $db (@dbs) {
 			my $tsv_file = "$self->{'config'}->{'tmp_dir'}/${job_id}_$db.txt";
 			my $temp_out = "$self->{'config'}->{'secure_tmp_dir'}/${job_id}/temp_${isolate_id}_$db.tsv";
 			my $cmd      = "$self->{'config'}->{'kaptive_path'} assembly $db $assembly_file --out $temp_out "
 			  . "--plot $self->{'config'}->{'secure_tmp_dir'}/$job_id --plot-fmt svg 2> /dev/null";
-
 			system($cmd);
 			if ( -e $temp_out ) {
 				my $data = $self->_tsv2arrayref($temp_out);
@@ -439,7 +434,6 @@ sub run_job {
 		}
 	}
 	$i = 1;
-
 	foreach my $db (@dbs) {
 		my $tsv_file = "$self->{'config'}->{'tmp_dir'}/${job_id}_$db.txt";
 		if ( -e $tsv_file ) {
@@ -453,7 +447,6 @@ sub run_job {
 					worksheet => 'Kaptive',
 					tmp_dir   => $self->{'config'}->{'secure_tmp_dir'},
 				}
-
 			);
 			$i++;
 			if ( -e $excel_file ) {
@@ -473,10 +466,10 @@ sub _store_results {
 	my ( $self, $isolate_id, $data ) = @_;
 	my %ignore = map { $_ => 1 }
 	  qw(strain contig_count N50 largest_contig total_size ambiguous_bases ST Chr_ST gapA infB mdh pgi phoE rpoB tonB);
-	my $version = $self->_get_kaptive_version;
-	my $json    = encode_json( { version => $version, data => $data } );
+	my $version   = $self->_get_kaptive_version;
+	my $json      = encode_json( { version => $version, data => $data } );
 	my $json_text = decode_utf8($json);
-	my $att     = $self->get_attributes;
+	my $att       = $self->get_attributes;
 	eval {
 		$self->{'db'}
 		  ->do( 'DELETE FROM analysis_results WHERE (isolate_id,name)=(?,?)', undef, $isolate_id, $att->{'module'} );
@@ -510,5 +503,4 @@ sub _tsv2arrayref {
 	close $fh;
 	return $rows;
 }
-
 1;

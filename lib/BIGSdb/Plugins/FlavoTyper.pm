@@ -54,7 +54,7 @@ sub get_attributes {
 		buttontext          => 'FlavoTyper',
 		menutext            => 'FlavoTyper',
 		module              => 'FlavoTyper',
-		version             => '1.0.0',
+		version             => '1.0.1',
 		dbtype              => 'isolates',
 		section             => 'analysis,isolate_info,postquery',
 		input               => 'query',
@@ -152,7 +152,8 @@ sub run {
 				isolates     => \@ids,
 			}
 		);
-		$self->{'jobManager'}->update_job_status( $job_id, { message_html => $message_html } ) if $message_html;
+		$self->{'jobManager'}->update_job_status( $job_id, { message_html => $message_html } )
+		  if defined $job_id && $message_html;
 		say $self->get_job_redirect($job_id);
 		return;
 	}
@@ -182,10 +183,8 @@ sub run_job {
 	my $text_file = "$self->{'config'}->{'tmp_dir'}/${job_id}.txt";
 
 	foreach my $isolate_id (@$isolate_ids) {
-
 		$progress = int( $i / @$isolate_ids * 100 );
 		my $message = "Scanning isolate $i - id:$isolate_id";
-
 		$self->{'jobManager'}
 		  ->update_job_status( $job_id, { percent_complete => $progress, stage => $message, message_html => $html } );
 		$i++;
@@ -210,10 +209,10 @@ sub run_job {
 			chomp $result_line;
 			my @results = split /\t/x, $result_line;
 			unshift @results, $isolate_id;
-			if (@headings > @results){
-				$logger->error(scalar @headings);
-				$logger->error(scalar @results);
-				for (1 .. (@headings - @results)){
+			if ( @headings > @results ) {
+				$logger->error( scalar @headings );
+				$logger->error( scalar @results );
+				for ( 1 .. ( @headings - @results ) ) {
 					push @results, q();
 				}
 			}
@@ -224,7 +223,6 @@ sub run_job {
 			  . qq($isolate_id</a>);
 			local $" = q(</td><td>);
 			push @table_rows, qq(<tr class="td$td"><td>@results</td></tr>);
-
 			$td = $td == 1 ? 2 : 1;
 		} else {
 			$logger->error("No FlavoTyper output file for isolate id-$isolate_id.");
@@ -232,7 +230,6 @@ sub run_job {
 		local $" = qq(\n);
 		if ( @$isolate_ids <= MAX_HTML_TABLE ) {
 			$html = qq(<div class="scrollable"><table class="resultstable">$table_header@table_rows</table></div>);
-
 			$self->{'jobManager'}->update_job_status(
 				$job_id,
 				{
@@ -271,7 +268,6 @@ sub run_job {
 
 sub _store_results {
 	my ( $self, $isolate_id, $out_dir ) = @_;
-
 	my $results     = {};
 	my $output_file = qq(${out_dir}typing_results.jsonl);
 	if ( -e $output_file ) {
@@ -404,7 +400,6 @@ sub _print_interface {
 	}
 	say q(<div class="box" id="queryform">);
 	my $version = $self->_get_flavotyper_version;
-
 	if ($version) {
 		say qq(<p>Version: $version</p>);
 	}
@@ -458,5 +453,4 @@ sub _get_flavotyper_version {
 	chomp $version;
 	return $version;
 }
-
 1;
