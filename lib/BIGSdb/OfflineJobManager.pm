@@ -725,8 +725,24 @@ sub purge_old_jobs {
 
 sub set_job_data {
 	my ( $self, $job_id, $key, $data ) = @_;
+	$self->set_job_data_batch( $job_id, { $key => $data } );
+	return;
+}
+
+sub set_job_data_batch {
+	my ( $self, $job_id, $data ) = @_;
+	BIGSdb::Exception::Data->throw('Job data must be a hash reference')
+	  if ref $data ne 'HASH';
+	if ( !$self->{'db'} || !$self->{'db'}->ping ) {
+		$self->_db_connect( { reconnect => 1 } );
+		undef $self->{'sql'};
+	}
+	BIGSdb::Exception::Data->throw('Cannot connect to jobs database')
+	  if !$self->{'db'} || !$self->{'db'}->ping;
 	eval {
-		$self->_store_job_data( $job_id, $key, $data );
+		foreach my $key ( sort keys %$data ) {
+			$self->_store_job_data( $job_id, $key, $data->{$key} );
+		}
 		$self->{'db'}->commit;
 	};
 	if ($@) {
