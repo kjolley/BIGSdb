@@ -175,10 +175,14 @@ $(function () {
 			interval = Math.min(interval + 500, 5000);
 		}
 	}
-
+	
 	function connection_failure() {
+		if (stopped) {
+			return;
+		}
+	
 		failures++;
-
+	
 		if (failures >= 5) {
 			show_error(
 				'The connection to the analysis service was interrupted.',
@@ -186,7 +190,7 @@ $(function () {
 			);
 			return;
 		}
-
+	
 		$status.text('Connection interrupted. Retrying...');
 		schedule_poll();
 	}
@@ -1751,9 +1755,9 @@ sub _site_explorer {
 			say qq(<br />($cleaned-@sortedalleles));
 		}
 		say qq(</td><td>$pc</td>);
+		my $temp_table = $self->{'datastore'}->create_temp_list_table_from_array( 'text', \@allelelist );
 		foreach my $scheme_id (@schemes) {
 			my $locus_name = $self->{'datastore'}->get_scheme_warehouse_locus_name( $scheme_id, $locus );
-			my $temp_table = $self->{'datastore'}->create_temp_list_table_from_array( 'text', \@allelelist );
 			my $qry =
 			  "SELECT COUNT(*) FROM mv_scheme_$scheme_id " . "WHERE $locus_name IN (SELECT value FROM $temp_table)";
 			my $numSTs   = $self->{'datastore'}->run_query($qry);
