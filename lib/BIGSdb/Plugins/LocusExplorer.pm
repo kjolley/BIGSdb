@@ -29,6 +29,7 @@ use BIGSdb::SequenceAnalysis qw(
 );
 use BIGSdb::Utils;
 use BIGSdb::Constants qw(TEXT_FILE);
+use Digest::SHA       qw(sha256_hex);
 use JSON              qw(encode_json);
 use Time::Local       qw(timegm);
 use Log::Log4perl     qw(get_logger);
@@ -69,10 +70,25 @@ sub get_attributes {
 }
 
 sub get_initiation_values {
+	my ($self) = @_;
+	my $function = $self->{'cgi'}->param('function') // q();
+	if ( $function eq 'analysisStatus' ) {
+		return {
+			type    => 'json',
+			noCache => 1
+		};
+	}
+	if ( $function eq 'analysisResults' ) {
+		return {
+			type    => 'no_header',
+			noCache => 1
+		};
+	}
 	return {
 		'jQuery.tablesort' => 1,
 		select2            => 1,
-		billboard          => 1
+		billboard          => 1,
+		noCache            => 1
 	};
 }
 
@@ -81,29 +97,193 @@ sub get_plugin_javascript {
 	my $buffer = <<'END';
 $(function () {
 	var $form = $('#locus_explorer_form');
-	if (!$form.length) {
+
+	if ($form.length) {
+		$('#locus').select2({
+			width: 'resolve',
+			dropdownAutoWidth: true
+		});
+
+		function update_selection() {
+			var custom = $('#selection').val() === 'custom';
+			$('#custom_allele_selection').toggle(custom);
+		}
+
+		$('#selection').on('change', update_selection);
+		update_selection();
+
+		$('#locus').on('change', function () {
+			$('#selection').val('all');
+			$('#allele_paste_list').val('');
+			$('#query_file,#list_file,#selection_locus').val('');
+			$('#locus_explorer_apply').trigger('click');
+		});
+	}
+
+	var $wait = $('#locus_alignment_wait');
+
+	if (!$wait.length) {
 		return;
 	}
 
-	$('#locus').select2({
-		width: 'resolve',
-		dropdownAutoWidth: true
-	});
+	var $status = $('#locus_alignment_status');
+	var $spinner = $('#locus_alignment_spinner');
+	var $retry = $('#locus_alignment_retry');
+	var $results = $('#locus_alignment_results');
 
-	function update_selection() {
-		var custom = $('#selection').val() === 'custom';
-		$('#custom_allele_selection').toggle(custom);
+	var jobId = $wait.attr('data-job-id');
+	var instance = $wait.attr('data-instance');
+	var started = Date.now();
+	var interval = 1000;
+	var failures = 0;
+	var stopped = false;
+	var timer;
+	var request;
+
+	var elapsedTimer = setInterval(function () {
+		$('#locus_alignment_elapsed').text(
+			Math.floor((Date.now() - started) / 1000)
+		);
+	}, 1000);
+
+	function get_parameters(action) {
+		return {
+			db: instance,
+			page: 'plugin',
+			name: 'LocusExplorer',
+			function: action,
+			job_id: jobId
+		};
 	}
 
-	$('#selection').on('change', update_selection);
-	update_selection();
+	function stop_polling() {
+		stopped = true;
+		clearTimeout(timer);
+		clearInterval(elapsedTimer);
+		$spinner.hide();
+	}
 
-	$('#locus').on('change', function () {
-		$('#selection').val('all');
-		$('#allele_paste_list').val('');
-		$('#query_file,#list_file,#selection_locus').val('');
-		$('#locus_explorer_apply').trigger('click');
+	function show_error(message, retryable) {
+		stop_polling();
+		$status.text(message).addClass('statusbad');
+		$retry.toggle(retryable);
+	}
+
+	function schedule_poll() {
+		if (!stopped) {
+			timer = setTimeout(poll, interval);
+			interval = Math.min(interval + 500, 5000);
+		}
+	}
+
+	function connection_failure() {
+		failures++;
+
+		if (failures >= 5) {
+			show_error(
+				'The connection to the analysis service was interrupted.',
+				true
+			);
+			return;
+		}
+
+		$status.text('Connection interrupted. Retrying...');
+		schedule_poll();
+	}
+
+	function load_results() {
+		$status.text('Loading alignment results...');
+
+		request = $.ajax({
+			url: window.location.pathname,
+			method: 'GET',
+			data: get_parameters('analysisResults'),
+			dataType: 'html',
+			cache: false,
+			timeout: 60000
+		}).done(function (html) {
+			stop_polling();
+			$results.replaceWith(html);
+
+			$('table.tablesorter').tablesorter();
+		}).fail(function () {
+			show_error('Unable to retrieve the alignment results.', true);
+		});
+	}
+
+	function poll() {
+		if (stopped) {
+			return;
+		}
+
+		request = $.ajax({
+			url: window.location.pathname,
+			method: 'GET',
+			data: get_parameters('analysisStatus'),
+			dataType: 'json',
+			cache: false,
+			timeout: 15000
+		}).done(function (data) {
+			failures = 0;
+
+			switch (data.status) {
+			case 'queued':
+				var message = 'Waiting for an available processing slot.';
+
+				if (Number(data.jobs_ahead) > 0) {
+					message += ' Approximately ' +
+						data.jobs_ahead + ' job(s) ahead.';
+				}
+
+				$status.text(message);
+				schedule_poll();
+				break;
+
+			case 'running':
+				$status.text(data.stage || 'Aligning sequences...');
+				schedule_poll();
+				break;
+
+			case 'finished':
+				load_results();
+				break;
+
+			default:
+				show_error(
+					data.message || 'The alignment task is unavailable.',
+					false
+				);
+			}
+		}).fail(connection_failure);
+	}
+
+	$retry.on('click', function () {
+		stopped = false;
+		failures = 0;
+		interval = 1000;
+
+		$retry.hide();
+		$spinner.show();
+		$status.removeClass('statusbad').text('Reconnecting...');
+
+		elapsedTimer = setInterval(function () {
+			$('#locus_alignment_elapsed').text(
+				Math.floor((Date.now() - started) / 1000)
+			);
+		}, 1000);
+
+		poll();
 	});
+
+	$(window).on('pagehide', function () {
+		stop_polling();
+
+		if (request) {
+			request.abort();
+		}
+	});
+
+	schedule_poll();
 });
 END
 	return $buffer;
@@ -114,12 +294,12 @@ sub _get_overview_records {
 	my $locus      = $context->{'locus'};
 	my $allele_ids = $context->{'selection'}->{'allele_ids'};
 	return [] if !@$allele_ids;
-	my $query = 'SELECT allele_id AS id,sequence,date_entered ' . 'FROM sequences WHERE locus=?';
+	my $query = 'SELECT allele_id AS id,sequence,date_entered FROM sequences WHERE locus=? ';
 	if ( $context->{'selection'}->{'mode'} eq 'all' ) {
-		$query .= q( AND allele_id NOT IN ('0','N','P'));
+		$query .= q(AND allele_id NOT IN ('0','N','P'));
 	} else {
 		my $temp_table = $self->{'datastore'}->create_temp_list_table_from_array( 'text', $allele_ids );
-		$query .= " AND allele_id IN (SELECT value FROM $temp_table)";
+		$query .= qq(AND allele_id IN (SELECT value FROM $temp_table));
 	}
 	my $order =
 	  $context->{'locus_info'}->{'allele_id_format'} eq 'integer'
@@ -142,8 +322,17 @@ sub get_html_header {
 }
 
 sub run {
-	my ($self) = @_;
-	my $q      = $self->{'cgi'};
+	my ($self)   = @_;
+	my $q        = $self->{'cgi'};
+	my $function = $q->param('function') // q();
+	if ( $function eq 'analysisStatus' ) {
+		$self->_analysis_status;
+		return;
+	}
+	if ( $function eq 'analysisResults' ) {
+		$self->_analysis_results;
+		return;
+	}
 	my $set_id = $self->get_set_id;
 	my ( $display_loci, $cleaned ) =
 	  $self->{'datastore'}->get_locus_list( { set_id => $set_id, no_list_by_common_name => 1 } );
@@ -407,7 +596,7 @@ sub _dispatch_analysis {
 		return;
 	}
 	if ( $analysis eq 'snp' ) {
-		$self->_snp( $locus, $allele_ids );
+		$self->_snp($context);
 		return;
 	}
 	if ( $analysis eq 'codon' ) {
@@ -582,15 +771,245 @@ sub _get_overview_chart_data {
 	if (@$growth) {
 		push @charts,
 		  {
-			id      => 'locus_registration_chart',
-			title   => 'Registration dates of selected alleles',
-			x_label => 'Registration period',
-			y_label => 'Cumulative allele count',
-			type    => 'line',
-			data    => $growth
+			id        => 'locus_registration_chart',
+			title     => 'Registration dates of selected alleles',
+			'x_label' => 'Registration period',
+			'y_label' => 'Cumulative allele count',
+			type      => 'line',
+			data      => $growth
 		  };
 	}
 	return \@charts;
+}
+
+sub _print_immediate_variation {
+	my ( $self, $context, $records ) = @_;
+	my $prefix   = BIGSdb::Utils::get_random();
+	my $seq_file = "$prefix.txt";
+	my $path     = "$self->{'config'}->{'secure_tmp_dir'}/$seq_file";
+	if ( !open( my $fh, '>', $path ) ) {
+		$logger->error("Cannot open $path: $!");
+		$self->print_bad_status( { message => q(Cannot prepare sequence data.) } );
+		return;
+	} else {
+		foreach my $record (@$records) {
+			say $fh ">$record->{'id'}";
+			say $fh $record->{'sequence'};
+		}
+		if ( !close $fh ) {
+			$logger->error("Cannot close $path: $!");
+			return;
+		}
+	}
+	$self->_print_variation_results(
+		$context->{'locus'},
+		$records,
+		{
+			seq_file => $seq_file
+		}
+	);
+	return;
+}
+
+sub _start_alignment {
+	my ( $self, $context, $records ) = @_;
+	my $q    = $self->{'cgi'};
+	my $guid = $self->get_guid;
+	if ( !$guid ) {
+		$self->print_bad_status( { message => q(A browser session is required for this analysis.) } );
+		return;
+	}
+	my $digest = $self->_get_alignment_digest( $context, $records );
+	my $params = {
+		locus        => $context->{'locus'},
+		data_type    => $context->{'locus_info'}->{'data_type'},
+		input_digest => $digest,
+		owner_guid   => $guid
+	};
+	my $set_id = $self->get_set_id;
+	$params->{'set_id'} = $set_id if defined $set_id;
+	my $job_id = $self->{'jobManager'}->add_job(
+		{
+			dbase_config => $self->{'instance'},
+			ip_address   => $q->remote_host,
+			module       => 'SequenceAlignment',
+			username     => $self->{'username'},
+			no_progress  => 1,
+			parameters   => $params,
+			data         => { input => $records }
+		}
+	);
+	if ( !defined $job_id ) {
+		$self->print_bad_status( { message => q(The alignment could not be submitted. Please try again later.) } );
+		return;
+	}
+	my $job = $self->{'jobManager'}->get_job($job_id);
+	if ( !$job ) {
+		$self->print_bad_status( { message => q(The alignment task is unavailable.) } );
+		return;
+	}
+	if ( $job->{'status'} =~ /\Arejected\s+-\s+duplicate\s+job\s+\(([^)]+)\)\z/x ) {
+		my $existing_id = $1;
+		my $existing    = $self->_get_authorised_alignment_job($existing_id);
+		if (   $existing
+			&& $existing->{'params'}->{'input_digest'} eq $digest )
+		{
+			$job_id = $existing_id;
+		}
+	}
+	$self->_print_alignment_wait( $job_id, scalar @$records );
+	return;
+}
+
+sub _get_authorised_alignment_job {
+	my ( $self, $job_id ) = @_;
+	return if !defined $job_id;
+	return if $job_id !~ /\ABIGSdb_[0-9_]+\z/x;
+	my $manager = $self->{'jobManager'};
+	my $job     = $manager->get_job($job_id);
+	return if !$job;
+	return if $job->{'module'} ne 'SequenceAlignment';
+	return if $job->{'dbase_config'} ne $self->{'instance'};
+	my $username = $self->{'username'} // q();
+	return if ( $job->{'username'} // q() ) ne $username;
+	my $params = $manager->get_job_params($job_id);
+	return if ref $params ne 'HASH';
+	my $guid = $self->get_guid;
+	return if !$guid;
+	return if ( $params->{'owner_guid'} // q() ) ne $guid;
+	my $set_id = $self->get_set_id;
+	return if ( $params->{'set_id'} // q() ) ne ( $set_id // q() );
+	my ( $display_loci, undef ) = $self->{'datastore'}->get_locus_list(
+		{
+			set_id                 => $set_id,
+			no_list_by_common_name => 1
+		}
+	);
+	my $locus = $params->{'locus'};
+	return if !defined $locus;
+	my $allowed = 0;
+
+	foreach my $display_locus (@$display_loci) {
+		my $actual_locus = $display_locus;
+		$actual_locus =~ s/^cn_//x;
+		if ( $actual_locus eq $locus ) {
+			$allowed = 1;
+			last;
+		}
+	}
+	return if !$allowed;
+	return {
+		job    => $job,
+		params => $params
+	};
+}
+
+sub _analysis_status {
+	my ($self) = @_;
+	my $job_id = $self->{'cgi'}->param('job_id');
+	my $task   = $self->_get_authorised_alignment_job($job_id);
+	say encode_json( $self->_get_alignment_status( $job_id, $task ) );
+	return;
+}
+
+sub _get_alignment_status {
+	my ( $self, $job_id, $task ) = @_;
+	return {
+		status  => 'unavailable',
+		message => 'The alignment task is unavailable or has expired.'
+	} if !$task;
+	my $job    = $task->{'job'};
+	my $status = $job->{'status'};
+	return {
+		status     => 'queued',
+		jobs_ahead => scalar $self->{'jobManager'}->get_jobs_ahead_in_queue($job_id)
+	  }
+	  if $status eq 'submitted';
+	return {
+		status => 'running',
+		stage  => $job->{'stage'} // 'Preparing alignment'
+	} if $status eq 'started';
+	return { status => 'finished' } if $status eq 'finished';
+	return {
+		status  => 'cancelled',
+		message => 'The alignment task was cancelled.'
+	} if $status eq 'cancelled';
+	return {
+		status  => 'rejected',
+		message => 'The alignment request was rejected. A job limit may have been reached.'
+	  }
+	  if $status =~ /\Arejected/x;
+	return {
+		status  => 'failed',
+		message => 'Sequence alignment failed.'
+	};
+}
+
+sub _analysis_results {
+	my ($self) = @_;
+	my $job_id = $self->{'cgi'}->param('job_id');
+	my $task   = $self->_get_authorised_alignment_job($job_id);
+	if ( !$task || $task->{'job'}->{'status'} ne 'finished' ) {
+		$self->print_bad_status( { message => q(Alignment results are not available.) } );
+		return;
+	}
+	my $manager = $self->{'jobManager'};
+	my $records = $manager->get_job_data( $job_id, 'alignment' );
+	my $sites   = $manager->get_job_data( $job_id, 'site_stats' );
+	if (   ref $records ne 'ARRAY'
+		|| !@$records
+		|| ref $sites ne 'ARRAY'
+		|| !@$sites )
+	{
+		$self->print_bad_status( { message => q(The alignment results are incomplete or have expired.) } );
+		return;
+	}
+	$self->_print_variation_results(
+		$task->{'params'}->{'locus'},
+		$records,
+		{
+			job_id => $job_id,
+			sites  => $sites
+		}
+	);
+	return;
+}
+
+sub _print_alignment_wait {
+	my ( $self, $job_id, $count ) = @_;
+	say q(<div class="box" id="locus_alignment_results">);
+	say qq(<div id="locus_alignment_wait" data-job-id="$job_id" ) . qq(data-instance="$self->{'instance'}">);
+	say q(<div style="display:flex;align-items:center;gap:1.5em;padding:1em">);
+	say q(<span class="wait_icon fas fa-sync-alt fa-spin fa-3x" )
+	  . q(id="locus_alignment_spinner" aria-hidden="true"></span>);
+	say q(<div>);
+	say q(<p id="locus_alignment_status" role="status" aria-live="polite">)
+	  . q(Waiting for an available processing slot.</p>);
+	say qq(<p>$count allele sequences selected.</p>);
+	say q(<p>Elapsed time: <span id="locus_alignment_elapsed">0</span> seconds.</p>);
+	say q(</div></div>);
+	say q(<p class="comment">Results will appear automatically when processing finishes. )
+	  . q(There is no need to refresh this page.</p>);
+	say q(<p><button type="button" id="locus_alignment_retry" )
+	  . q(class="button" style="display:none">Retry connection</button></p>);
+	say q(</div></div>);
+	return;
+}
+
+sub _print_variation_results {
+	my ( $self, $locus, $records, $options ) = @_;
+	my $seqs       = [ map { $_->{'sequence'} } @$records ];
+	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
+	my $cleaned    = $self->clean_locus($locus);
+	say q(<div class="box" id="resultspanel">);
+	say qq(<h3>$cleaned</h3>);
+	my ( $buffer, $freqs ) =
+	  $self->get_snp_schematic( $locus, $seqs, $options->{'seq_file'}, $self->{'prefs'}->{'alignwidth'}, $options );
+	say $buffer;
+	say q(</div>);
+	( $buffer, undef ) = $self->get_freq_table( $freqs, $locus_info );
+	say $buffer if $buffer;
+	return;
 }
 
 sub _get_gc_histogram {
@@ -1029,41 +1448,33 @@ sub _get_seqs {
 }
 
 sub _snp {
-	my ( $self, $locus, $allele_ids ) = @_;
-	my $q = $self->{'cgi'};
+	my ( $self, $context ) = @_;
 	say q(<h2>Polymorphic site analysis</h2>);
-	my $locus_info    = $self->{'datastore'}->get_locus_info($locus);
-	my $seq_count     = $self->_get_seqs( $locus, $allele_ids, { count_only => 1 } );
-	my $max_sequences = MAX_SEQUENCES;
-	my $allele_count  = @$allele_ids;
-	my $length_varies = $self->_does_seq_length_vary( $locus, $allele_ids );
-
-	if ( $seq_count <= MAX_INSTANT_RUN || !$length_varies ) {
-		say q(<div class="box" id="resultspanel">);
-		my $cleaned = $self->clean_locus($locus);
-		say qq(<h3>$cleaned</h3>);
-		my ( $seqs, $seq_file, $prefix ) = $self->_get_seqs( $locus, $allele_ids, { print_status => 1 } );
-		my ( $buffer, $freqs ) = $self->get_snp_schematic( $locus, $seqs, $seq_file, $self->{'prefs'}->{'alignwidth'} );
-		say $buffer;
-		say q(</div>);
-		( $buffer, undef ) = $self->get_freq_table( $freqs, $locus_info );
-		say $buffer if $buffer;
-
-		#Keep temp files as they are needed for site explorer function.
-	} elsif ( $seq_count > $max_sequences && $length_varies ) {
+	my $records = $self->_get_alignment_records($context);
+	if ( !@$records ) {
+		$self->print_bad_status( { message => q(No sequences available for analysis.) } );
+		return;
+	}
+	my %lengths = map { length( $_->{'sequence'} ) => 1 } @$records;
+	if ( keys %lengths == 1 ) {
+		$self->_print_immediate_variation( $context, $records );
+		return;
+	}
+	my $max_sequences = $self->{'config'}->{'sequence_alignment_max_sequences'} // MAX_SEQUENCES;
+	if ( @$records > $max_sequences ) {
 		$self->print_bad_status(
 			{
-				message => q(This locus is variable length and will therefore require )
-				  . qq(real-time alignment. Consequently this function is limited to $max_sequences sequences or )
-				  . qq(fewer - you have selected $allele_count.),
-				navbar   => 1,
-				back_url =>
-				  qq($self->{'system'}->{'script_name'}?db=$self->{'instance'}&amp;page=plugin&amp;name=LocusExplorer)
+				message => qq(This analysis requires sequence alignment and is limited to )
+				  . qq($max_sequences sequences. Please select fewer alleles.)
 			}
 		);
-	} else {
-		$self->_submit_job( $locus, $allele_ids );
+		return;
 	}
+	if ( !$self->{'config'}->{'jobs_db'} ) {
+		$self->print_bad_status( { message => q(The offline alignment service is not available.) } );
+		return;
+	}
+	$self->_start_alignment( $context, $records );
 	return;
 }
 
@@ -1106,17 +1517,20 @@ sub _submit_job {
 }
 
 sub get_snp_schematic {
-	my ( $self, $locus, $seqs, $seq_file, $align_width ) = @_;
+	my ( $self, $locus, $seqs, $seq_file, $align_width, $options ) = @_;
+	$options //= {};
 	my $seq_count  = scalar @$seqs;
 	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
-	my $records    = [ map { { sequence => $_ } } @$seqs ];
-	my $sites      = get_site_stats( $records, { data_type => $locus_info->{'data_type'} } );
+	my $sites      = $options->{'sites'};
+	if ( !defined $sites ) {
+		my $records = [ map { +{ sequence => $_ } } @$seqs ];
+		$sites = get_site_stats( $records, { data_type => $locus_info->{'data_type'} } );
+	}
 	my $std_length = scalar @$sites;
 	my $pagebuffer = q();
 	my @linebuffer;
 	my $ps = 0;
 	my $freqs;
-
 	for my $i ( 0 .. $std_length - 1 ) {
 		if ( $i % $align_width == 0 ) {
 			my $length;
@@ -1143,12 +1557,16 @@ sub get_snp_schematic {
 		foreach my $base ( sort { $counts->{$b} <=> $counts->{$a} || $a cmp $b } keys %$counts ) {
 			my $prop  = $counts->{$base} / $seq_count;
 			my $class = $self->_get_prop_class($prop);
-			if ($seq_file) {
+			if ( $seq_file || $options->{'job_id'} ) {
 				my $pos = $i + 1;
+				my $resource =
+				  $options->{'job_id'}
+				  ? "job_id=$options->{'job_id'}"
+				  : "file=$seq_file";
 				$linebuffer[$linenumber] .=
 					qq(<a href="$self->{'system'}->{'script_name'}?db=$self->{'instance'}&amp;)
 				  . q(page=plugin&amp;name=LocusExplorer&amp;analysis=snp&amp;function=siteExplorer&amp;)
-				  . qq(file=$seq_file&amp;locus=$locus&amp;pos=$pos" class="$class">$base</a>);
+				  . qq($resource&amp;locus=$locus&amp;pos=$pos" class="$class">$base</a>);
 			} else {
 				$linebuffer[$linenumber] .= qq(<span class="$class">$base</span>);
 			}
@@ -1187,6 +1605,39 @@ sub get_snp_schematic {
 	$buffer .= $pagebuffer;
 	$buffer .= q(</div></div></div>);
 	return ( $buffer, $freqs );
+}
+
+sub _get_site_explorer_records {
+	my ( $self, $locus ) = @_;
+	my $q      = $self->{'cgi'};
+	my $job_id = $q->param('job_id');
+	if ( defined $job_id ) {
+		my $task = $self->_get_authorised_alignment_job($job_id);
+		return if !$task;
+		return if $task->{'job'}->{'status'} ne 'finished';
+		return if $task->{'params'}->{'locus'} ne $locus;
+		return $self->{'jobManager'}->get_job_data( $job_id, 'alignment' );
+	}
+	my $temp_file = $q->param('file');
+	return if !defined $temp_file;
+	return if $temp_file !~ /\A(BIGSdb_[0-9_]+\.(?:txt|aligned))\z/x;
+	$temp_file = $1;
+	my $path = "$self->{'config'}->{'secure_tmp_dir'}/$temp_file";
+	return if !-e $path;
+	my $seqio_object = Bio::SeqIO->new(
+		-file   => $path,
+		-format => 'Fasta'
+	);
+	my @records;
+
+	while ( my $seq_object = $seqio_object->next_seq ) {
+		push @records,
+		  {
+			id       => $seq_object->id,
+			sequence => $seq_object->seq
+		  };
+	}
+	return \@records;
 }
 
 sub _get_seq_ruler {
@@ -1234,31 +1685,39 @@ sub _get_prop_class {
 
 sub _site_explorer {
 	my ( $self, $locus ) = @_;
-	my $q = $self->{'cgi'};
+	my $q   = $self->{'cgi'};
+	my $pos = $q->param('pos');
 	say q(<h2>Site Explorer</h2>);
-	my $pos       = $q->param('pos');
-	my $temp_file = $q->param('file');
-	if ( !$temp_file || !-e "$self->{'config'}->{'secure_tmp_dir'}/$temp_file" ) {
-		$self->print_bad_status( { message => q(No sequence file passed.), navbar => 1 } );
+	my $records = $self->_get_site_explorer_records($locus);
+	if ( ref $records ne 'ARRAY' || !@$records ) {
+		$self->print_bad_status(
+			{
+				message => q(Sequence alignment is unavailable or has expired.),
+				navbar  => 1
+			}
+		);
+		return;
+	}
+	if (   !defined $pos
+		|| !BIGSdb::Utils::is_int($pos)
+		|| $pos < 1
+		|| $pos > length $records->[0]->{'sequence'} )
+	{
+		$self->print_bad_status( { message => q(Invalid alignment position.), navbar => 1 } );
 		return;
 	}
 	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
+	my $cleaned    = $self->clean_locus($locus);
+	my $seq_count  = scalar @$records;
 	say q(<div class="box" id="resultstable">);
-	my $cleaned = $self->clean_locus($locus);
 	say qq(<h3>$cleaned position $pos</h3>);
-	my %seq;
-	my $seqio_object =
-	  Bio::SeqIO->new( -file => "$self->{'config'}->{'secure_tmp_dir'}/$temp_file", -format => 'fasta' );
-	while ( my $seq_object = $seqio_object->next_seq ) {
-		$seq{ $seq_object->seq } = $seq_object->id;
-	}
-	my $seq_count = keys %seq;
 	say qq(<p>$seq_count alleles included in analysis.</p>);
-	my %site;
-	my %allele;
-	foreach my $allele ( keys %seq ) {
-		$site{ uc( substr( $allele, $pos - 1, 1 ) ) }++;
-		push @{ $allele{ uc( substr( $allele, $pos - 1, 1 ) ) } }, $seq{$allele};
+	my ( %site, %allele );
+
+	foreach my $record (@$records) {
+		my $residue = uc substr( $record->{'sequence'}, $pos - 1, 1 );
+		$site{$residue}++;
+		push @{ $allele{$residue} }, $record->{'id'};
 	}
 	my $td          = 1;
 	my $scheme_list = $self->{'datastore'}->run_query(
@@ -1280,9 +1739,12 @@ sub _site_explorer {
 			eval { $self->{'mod_perl_request'}->rflush };
 			return if $self->{'mod_perl_request'}->connection->aborted;
 		}
-		my @allelelist    = @{ $allele{$base} };
-		my @sortedalleles = sort { $a <=> $b } @allelelist;
-		my $pc            = BIGSdb::Utils::decimal_place( ( ( $site{$base} / $seq_count ) * 100 ), 2 );
+		my @allelelist = @{ $allele{$base} };
+		my @sortedalleles =
+		  $locus_info->{'allele_id_format'} eq 'integer'
+		  ? sort { $a <=> $b } @allelelist
+		  : sort @allelelist;
+		my $pc = BIGSdb::Utils::decimal_place( ( ( $site{$base} / $seq_count ) * 100 ), 2 );
 		say qq(<tr class="td$td"><td>$base</td><td>$site{$base});
 		if ( $site{$base} < 6 ) {
 			local $" = ", $cleaned-";
@@ -1291,8 +1753,9 @@ sub _site_explorer {
 		say qq(</td><td>$pc</td>);
 		foreach my $scheme_id (@schemes) {
 			my $locus_name = $self->{'datastore'}->get_scheme_warehouse_locus_name( $scheme_id, $locus );
-			local $" = "' OR $locus_name='";
-			my $qry      = "SELECT COUNT(*) FROM mv_scheme_$scheme_id WHERE $locus_name='@allelelist'";
+			my $temp_table = $self->{'datastore'}->create_temp_list_table_from_array( 'text', \@allelelist );
+			my $qry =
+			  "SELECT COUNT(*) FROM mv_scheme_$scheme_id " . "WHERE $locus_name IN (SELECT value FROM $temp_table)";
 			my $numSTs   = $self->{'datastore'}->run_query($qry);
 			my $totalSTs = $self->{'datastore'}->run_query("SELECT COUNT(*) FROM mv_scheme_$scheme_id");
 			print "<td>$numSTs / $totalSTs";
@@ -1583,5 +2046,24 @@ sub get_freq_table {
 	);
 	$buffer .= q(</div><div style="clear:both"></div></div>);
 	return ( $buffer, "$temp.txt" );
+}
+
+sub _get_alignment_records {
+	my ( $self, $context ) = @_;
+	my $records = $self->_get_overview_records($context);
+	return [ map { +{ id => $_->{'id'}, sequence => $_->{'sequence'} } } @$records ];
+}
+
+sub _get_alignment_digest {
+	my ( $self, $context, $records ) = @_;
+	my $data = {
+		instance  => $self->{'instance'},
+		locus     => $context->{'locus'},
+		data_type => $context->{'locus_info'}->{'data_type'},
+		records   => $records,
+		version   => 1
+	};
+	my $json = JSON->new->canonical->utf8->encode($data);
+	return sha256_hex($json);
 }
 1;
