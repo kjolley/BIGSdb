@@ -1,0 +1,58 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use 5.010;
+use Test::More;
+use File::Temp                                  qw(tempdir);
+use BIGSdb::Plugins::Helpers::SequenceAlignment qw(write_fasta read_fasta align_sequences validate_alignment);
+my $dir    = tempdir( CLEANUP => 1 );
+my $input  = [ { id => 'a', sequence => 'ACGT', weight => 2 }, { id => 'b', sequence => 'AGT' } ];
+my $output = [ { id => 'b', sequence => 'a-gt' }, { id => 'a', sequence => 'ACGT' } ];
+is_deeply(
+	validate_alignment( $input, $output ),
+	[ $input->[0], { id => 'b', sequence => 'a-gt' } ],
+	'Reordering and case'
+);
+
+foreach my $bad (
+	[],
+	[ @$output,     $output->[0] ],
+	[ $output->[0], $output->[0] ],
+	[ $output->[0], { id => 'c', sequence => 'ACGT' } ],
+	[ $output->[0], { id => 'a', sequence => 'ACGA' } ],
+	[ $output->[0], { id => 'a', sequence => 'ACGTT' } ]
+  )
+{
+	ok( !eval { validate_alignment( $input, $bad ); 1 }, 'Reject invalid alignment' );
+}
+write_fasta( "$dir/test.fa", $input );
+is_deeply(
+	read_fasta("$dir/test.fa"),
+	[ map { { id => $_->{'id'}, sequence => $_->{'sequence'} } } @$input ],
+	'FASTA round trip'
+);
+is_deeply( align_sequences( [ $input->[0] ] ), [ $input->[0] ], 'Single sequence' );
+is_deeply( align_sequences( [] ),              [],              'Empty input' );
+ok( !eval { align_sequences( $input, { tmp_dir => $dir } ); 1 }, 'Missing aligner' );
+my $mock = "$dir/mock";
+open( my $fh, '>', $mock ) or die $!;
+print {$fh} "#!$^X\nprint qq(>seq2\\nA-GT\\n>seq1\\nACGT\\n);\n";
+close $fh or die $!;
+chmod 0700, $mock or die $!;
+is_deeply(
+	align_sequences( $input, { mafft_path => $mock, tmp_dir => $dir } ),
+	[ $input->[0], { id => 'b', sequence => 'A-GT' } ],
+	'Mock MAFFT'
+);
+open( $fh, '>', $mock ) or die $!;
+print {$fh} "#!$^X\nexit 2;\n";
+close $fh or die $!;
+ok( !eval { align_sequences( $input, { mafft_path => $mock, tmp_dir => $dir } ); 1 }, 'Nonzero exit' );
+my @work = glob "$dir/BIGSdb_alignment_*";
+is( scalar @work, 0, 'Working directories removed' );
+SKIP: {
+	skip 'Set BIGSDB_TEST_MAFFT to an executable', 1 if !$ENV{'BIGSDB_TEST_MAFFT'};
+	my $aligned = align_sequences( $input, { mafft_path => $ENV{'BIGSDB_TEST_MAFFT'}, tmp_dir => $dir } );
+	is( scalar @$aligned, 2, 'Real MAFFT' );
+}
+done_testing;
