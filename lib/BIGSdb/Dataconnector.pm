@@ -1,5 +1,5 @@
 #Written by Keith Jolley
-#Copyright (c) 2010-2025, University of Oxford
+#Copyright (c) 2010-2026, University of Oxford
 #E-mail: keith.jolley@biology.ox.ac.uk
 #
 #This file is part of Bacterial Isolate Genome Sequence Database (BIGSdb).
@@ -129,7 +129,7 @@ sub get_connection {
 			$self->{'db'}->{$db_string} = $db;
 		};
 		if ($@) {
-			$logger->logcarp("Cannot connect to database '$attributes->{'dbase_name'}' ($host). $@");
+			$logger->error("Cannot connect to database '$attributes->{'dbase_name'}' ($host). $@");
 			BIGSdb::Exception::Database::Connection->throw(
 				"Cannot connect to database '$attributes->{'dbase_name'}' ($host)");
 		} else {

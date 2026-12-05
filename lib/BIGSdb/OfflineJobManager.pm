@@ -48,6 +48,7 @@ sub new {
 	$self->_initiate( $options->{'config_dir'} );
 	$self->{'dataConnector'}->initiate( $self->{'system'}, $self->{'config'} );
 	$self->_db_connect;
+	return if !$self->{'db'};
 	my $local_tz = $self->_run_query(q(SELECT current_setting('TIMEZONE')));
 	$self->{'local_tz'} = $local_tz;
 	return $self;

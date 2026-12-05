@@ -1,5 +1,5 @@
 #Written by Keith Jolley
-#Copyright (c) 2011-2025, University of Oxford
+#Copyright (c) 2011-2026, University of Oxford
 #E-mail: keith.jolley@biology.ox.ac.uk
 #
 #This file is part of Bacterial Isolate Genome Sequence Database (BIGSdb).
@@ -35,6 +35,7 @@ use Try::Tiny;
 sub initiate {
 	my ($self) = @_;
 	$self->initiate_job_manager;
+	exit if !$self->{'jobManager'};
 
 	#refdb attribute has been renamed ref_db for consistency with other databases (refdb still works)
 	$self->{'config'}->{'ref_db'} //= $self->{'config'}->{'refdb'};
@@ -71,11 +72,12 @@ sub _initiate_db {
 	$self->set_system_overrides;
 	$self->{'dataConnector'}->initiate( $self->{'system'}, $self->{'config'} );
 	$self->db_connect;
+	return if !$self->{'db'};
 	$self->setup_datastore;
 	$self->{'datastore'}->initiate_userdbs;
 	$self->setup_remote_contig_manager;
 	$self->initiate_plugins( $self->{'lib_dir'} );
-	return;
+	return 1;
 }
 
 sub run_script {
@@ -95,8 +97,7 @@ sub run_script {
 		exit;
 	}
 	my $err =
-	  $self->{'jobManager'}->update_job_status( $job_id, { status => 'started', start_time => 'now', pid => $$ } )
-	  ;
+	  $self->{'jobManager'}->update_job_status( $job_id, { status => 'started', start_time => 'now', pid => $$ } );
 	if ($err) {
 		$self->{'logger'}->error($err);
 		exit;
@@ -104,7 +105,19 @@ sub run_script {
 	my $params = $self->{'jobManager'}->get_job_params($job_id);
 	$params->{$_} = $self->{$_} foreach qw(lib_dir config_dir dbase_config_dir);
 	my $instance = $job->{'dbase_config'};
-	$self->_initiate_db($instance);
+	if ( !$self->_initiate_db($instance) ) {
+		$self->{'jobManager'}->update_job_status(
+			$job_id,
+			{
+				status           => 'failed',
+				stop_time        => 'now',
+				percent_complete => 100,
+				message_html     => q(<p class="statusbad">Unable to initialise database.</p>),
+				pid              => undef
+			}
+		);
+		return;
+	}
 	$self->{'system'}->{'set_id'} = $params->{'set_id'};
 	$self->{'curate'} = 1 if $params->{'curate'};
 	$self->initiate_view( $job->{'username'} );
