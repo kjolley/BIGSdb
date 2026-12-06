@@ -95,6 +95,30 @@ sub _db_connect {
 	return;
 }
 
+sub find_reusable_jobs {
+	my ( $self, $params ) = @_;
+	my $fingerprint = $self->_make_job_fingerprint( $params->{'parameters'}, $params );
+	my $qry =
+		q(SELECT id FROM jobs WHERE fingerprint=? AND )
+	  . q(dbase_config=? AND module=? AND )
+	  . q(username IS NOT DISTINCT FROM ? AND )
+	  . q(status IN ('finished','started','submitted') )
+	  . q(ORDER BY CASE status )
+	  . q(WHEN 'finished' THEN 1 WHEN 'started' THEN 2 ELSE 3 END, )
+	  . q(submit_time DESC);
+	return $self->_run_query(
+		$qry,
+		[ $fingerprint, $params->{'dbase_config'}, $params->{'module'}, $params->{'username'} ],
+		{ fetch => 'col_arrayref' }
+	);
+}
+
+sub job_data_exists {
+	my ( $self, $job_id, $key ) = @_;
+	return $self->_run_query( 'SELECT EXISTS(SELECT * FROM job_data WHERE (job_id,key)=(?,?))', [ $job_id, $key ] )
+	  ;
+}
+
 sub add_job {
 
 	#Required params:
