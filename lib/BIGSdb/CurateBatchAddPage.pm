@@ -30,8 +30,7 @@ use BIGSdb::Utils;
 use BIGSdb::Offline::BatchUploader;
 use File::Type;
 use Try::Tiny;
-my $logger = get_logger('BIGSdb.Page');
-
+my $logger       = get_logger('BIGSdb.Page');
 my %FIELD_CHECKS = (
 	allele_designations         => '_check_data_allele_designations',
 	users                       => '_check_data_users',
@@ -528,8 +527,7 @@ sub _check_data {
 	# The header has already been removed from @records.
 	my $record_total = grep { /\S/x } @records;
 	my $show_preview = $self->_show_preview( $table, $record_total );
-
-	my $tablebuffer = q();
+	my $tablebuffer  = q();
 	if ($show_preview) {
 		my $table_header = $self->_get_field_table_header($table);
 		$tablebuffer = qq(<div class="scrollable"><table class="resultstable"><tr>$table_header</tr>);
@@ -568,20 +566,16 @@ sub _check_data {
 				}
 			);
 			my $isolate_name = q();
-
 			if ( $table eq 'isolates' ) {
 				my $label_field = $self->{'system'}->{'labelfield'};
-
 				if ( defined $file_header_pos->{$label_field} ) {
 					$isolate_name = $data[ $file_header_pos->{$label_field} ] // q();
 				}
 			}
-
 			local $self->{'batch_diagnostic_context'} = {
 				row          => $source_row,
 				isolate_name => $isolate_name
 			};
-
 			my $continue = 1;
 			my ( $checked_pk_combination, $checked_values, $rowbuffer ) = $self->_check_batch_record_fields(
 				{
@@ -628,7 +622,6 @@ sub _check_data {
 				diagnostics        => $diagnostics,
 				show_preview       => $show_preview
 			};
-
 			if ( $self->{'system'}->{'dbtype'} eq 'isolates' && $table eq 'isolates' ) {
 				my $extra_html = $self->_check_batch_isolate_record(
 					{
@@ -748,7 +741,6 @@ sub _check_batch_record_fields {
 				set_id         => $args->{'set_id'}
 			}
 		);
-
 		$self->record_field_problem( $field, $problem, $pk_combination, $diagnostics );
 
 		#Display field only when generating a preview.
@@ -830,7 +822,6 @@ sub _check_batch_isolate_record {
 	my ( $self, $args ) = @_;
 	my ( $table, $data, $file_header_pos, $pk_combination, $diagnostics, $record_args ) =
 	  @{$args}{qw(table data file_header_pos pk_combination diagnostics record_args)};
-
 	my %newdata             = map { $_ => $data->[ $file_header_pos->{$_} ] } keys %$file_header_pos;
 	my $validation_failures = $self->{'submissionHandler'}->run_validation_checks( \%newdata );
 	foreach my $failure (@$validation_failures) {
@@ -1057,7 +1048,6 @@ sub _check_classification_field_values {
 	my $field           = $data->[ $file_header_pos->{'field'} ];
 	my $value           = $data->[ $file_header_pos->{'value'} ];
 	return if !BIGSdb::Utils::is_int($scheme_id);
-
 	my $format = $self->{'datastore'}->run_query(
 		'SELECT type,value_regex FROM classification_group_fields WHERE (cg_scheme_id,field)=(?,?)',
 		[ $scheme_id, $field ],
@@ -1065,6 +1055,7 @@ sub _check_classification_field_values {
 	);
 	my $message;
 	my $problem_field;
+
 	if ( !$format ) {
 		$problem_field = 'field';
 		$message       = 'Selected field has not been defined for the selected classification scheme.';
@@ -1165,7 +1156,6 @@ sub _check_validation_conditions {
 	} else {
 		my $field_type = $self->get_field_type( $condition{'field'} );
 		return if !defined $field_type;
-
 		if ( $condition{'value'} =~ /^\[(.+)\]$/x ) {
 			$message = $self->_check_field_comparison_condition( \%condition, $field_type, $1 );
 		} else {
@@ -1231,7 +1221,6 @@ sub check_permissions {
 	{
 		$locus = $data->[ $args->{'file_header_pos'}->{'locus'} ];
 	}
-
 	if ( defined $locus
 		&& !$self->{'datastore'}->is_allowed_to_modify_locus_sequences( $locus, $self->get_curator_id ) )
 	{
@@ -1274,7 +1263,6 @@ sub _check_corresponding_profile_exists {
 	return if !defined $file_header_pos->{'profile_id'};
 	my $scheme_id  = $data->[ $file_header_pos->{'scheme_id'} ];
 	my $profile_id = $data->[ $file_header_pos->{'profile_id'} ];
-
 	return if !defined $scheme_id || !defined $profile_id;
 	return if $scheme_id eq q()   || $profile_id eq q();
 
@@ -1427,7 +1415,6 @@ sub _write_validation_report {
 		$logger->error("Cannot create validation report $path: $!");
 		return;
 	  };
-
 	my $ok = eval {
 		say $fh qq(Row\t$label_field\tPrimary key\tType\tField\tMessage)
 		  or $logger->logdie("Cannot write validation report header: $!");
@@ -1447,8 +1434,7 @@ sub _write_validation_report {
 			my $id = $report_row->{'pk'};
 			$id =~ s/:\s+(\d+)/: $1/gx;
 			my $diagnostic = $report_row->{'diagnostic'};
-
-			my @values = (
+			my @values     = (
 				$diagnostic->{'row'}          // q(),
 				$diagnostic->{'isolate_name'} // q(),
 				$id,
@@ -1462,14 +1448,12 @@ sub _write_validation_report {
 				# Prevent spreadsheet formula evaluation.
 				$value = q(') . $value if $value =~ /^[=+\-@\t\r]/x;
 			}
-
 			local $" = qq(\t);
 			say $fh qq(@values)
 			  or $logger->logdie("Cannot write validation report row: $!");
 		}
 		1;
 	};
-
 	my $error  = $@;
 	my $closed = close $fh;
 	if ( !$ok || !$closed ) {
@@ -1503,17 +1487,13 @@ sub _print_structured_diagnostics {
 	my $td = 1;
 	foreach my $id ( sort keys %$diagnostics ) {
 		my $display_id = BIGSdb::Utils::escape_html($id);
-
 		foreach my $diagnostic ( @{ $diagnostics->{$id} } ) {
 			next if $diagnostic->{'type'} ne $type;
-
 			my $field   = BIGSdb::Utils::escape_html( $diagnostic->{'field'} // q() );
 			my $message = $self->_format_validation_message($diagnostic);
 			my $label   = ucfirst($type);
-
 			say qq(<tr class="td$td"><td>$display_id</td><td>$label</td>)
 			  . qq(<td>$field</td><td style="text-align:left">$message</td></tr>);
-
 			$td = $td == 1 ? 2 : 1;
 		}
 	}
@@ -1523,15 +1503,12 @@ sub _print_structured_diagnostics {
 
 sub _print_duplicate_isolate_advisory {
 	my ( $self, $diagnostics ) = @_;
-
 	my $label_field = $self->{'system'}->{'labelfield'};
-
 	foreach my $id ( keys %$diagnostics ) {
 		foreach my $diagnostic ( @{ $diagnostics->{$id} } ) {
 			next if $diagnostic->{'type'} ne 'advisory';
 			next if ( $diagnostic->{'field'} // q() ) ne $label_field;
 			next if $diagnostic->{'message'} !~ /already\sexists\sin\sthe\sdatabase/x;
-
 			say q(<p>)
 			  . ucfirst($label_field)
 			  . q( names are not guaranteed to be unique so this alone may not be enough to prevent upload, )
@@ -1552,7 +1529,6 @@ sub _print_batch_import_form {
 	  page table db sender locus ignore_existing
 	  submission_id project_id private user_header
 	);
-
 	$self->_print_submission_embargo_fieldset($table);
 	say $q->hidden( checked_buffer => $filename );
 	$self->print_action_fieldset( { submit_label => 'Import data', no_reset => 1 } );
@@ -1631,7 +1607,6 @@ sub _report_check {
 	my $status         = $self->_get_batch_validation_status( { diagnostics => $diagnostics } );
 	my $has_errors     = $status->{'has_errors'};
 	my $has_advisories = $status->{'has_advisories'};
-
 	if ( !@$checked_buffer ) {
 		say q(<div class="box" id="statusbad"><h2>Import status</h2>);
 		say q(<p>No valid records to upload after filtering.</p></div>);
@@ -1639,7 +1614,6 @@ sub _report_check {
 	}
 	my $large_isolate_import = $table eq 'isolates' && !$show_preview;
 	my $report_files;
-
 	if ( $large_isolate_import && ( $has_errors || $has_advisories ) ) {
 		$report_files = $self->_write_validation_report($diagnostics);
 	}
@@ -1665,19 +1639,16 @@ sub _report_check {
 		} else {
 			say q(<p>No obvious problems identified so far.</p>);
 		}
-
 		if ( $large_isolate_import && $has_advisories && !$report_files ) {
 			say q(</div>);
 			return;
 		}
 		my $records_to_upload = grep { defined $_ && $_ ne q() } @$checked_buffer[ 1 .. $#$checked_buffer ];
-
 		if ($records_to_upload) {
 			$self->_print_batch_import_form( $checked_buffer, $table );
 		} else {
 			say q(<p>No records remain to be imported.</p>);
 		}
-
 		say q(</div>);
 	}
 	$self->_print_batch_import_preview(
@@ -1692,7 +1663,6 @@ sub _report_check {
 
 sub _print_validation_report_link {
 	my ( $self, $files ) = @_;
-
 	if ( !$files || !$files->{'text'} ) {
 		say q(<p>The validation report could not be generated. )
 		  . q(Please try again or contact the administrator.</p>);
@@ -1702,7 +1672,6 @@ sub _print_validation_report_link {
 	say q(<h3>Download validation report:</h3>);
 	say qq(<a href="/tmp/$files->{'text'}" title="Download validation report in tab-delimited text format">)
 	  . TEXT_FILE . q(</a>);
-
 	if ( $files->{'excel'} ) {
 		say qq(<a href="/tmp/$files->{'excel'}" title="Download validation report in Excel format">)
 		  . EXCEL_FILE . q(</a>);
@@ -1848,7 +1817,7 @@ sub _check_data_isolate_record_locus_fields {
 	return defined $locusbuffer ? "<td>$locusbuffer</td>" : '<td></td>';
 }
 
-sub _check_data_users {
+sub _check_data_users {    ## no critic (ProhibitUnusedPrivateSubroutines) #Called by dispatch table
 	my ( $self, $args ) = @_;
 	my $field = $args->{'field'};
 	my $value = ${ $args->{'value'} };
@@ -1872,7 +1841,7 @@ sub _check_data_users {
 	return;
 }
 
-sub _check_data_scheme_fields {
+sub _check_data_scheme_fields {    ## no critic (ProhibitUnusedPrivateSubroutines) #Called by dispatch table
 	my ( $self, $args ) = @_;
 	if ( $args->{'field'} eq 'primary_key' ) {
 		$self->_check_scheme_field_primary_key($args);
@@ -1984,7 +1953,7 @@ sub _check_data_refs {
 	return;
 }
 
-sub _check_schemes {
+sub _check_schemes {    ## no critic (ProhibitUnusedPrivateSubroutines) #Called by dispatch table
 	my ( $self, $args ) = @_;
 	return if $args->{'field'} ne 'NCBI_taxon';
 	my $value = ${ $args->{'value'} };
@@ -2000,14 +1969,13 @@ sub _check_schemes {
 				message        => 'Taxon ids should be a semi-colon(;)-separated list of integers.'
 			}
 		);
-
 		${ $args->{'special_problem'} } = 1;
 		last;
 	}
 	return;
 }
 
-sub _check_mutation_fields {
+sub _check_mutation_fields {    ## no critic (ProhibitUnusedPrivateSubroutines) #Called by dispatch table
 	my ( $self, $args, $type ) = @_;
 	my $field = $args->{'field'};
 	if ( $field eq 'locus' && $type eq 'dna' ) {
@@ -2074,7 +2042,6 @@ sub _check_mutation_variants {
 		}
 		$used_variant{$variant} = 1;
 	}
-
 	my %used_wt;
 	foreach my $wt (@wt) {
 		if ( $used_wt{$wt} ) {
@@ -2185,7 +2152,7 @@ sub _check_data_codon_table {
 	return;
 }
 
-sub _check_data_isolate_aliases {
+sub _check_data_isolate_aliases {    ## no critic (ProhibitUnusedPrivateSubroutines) #Called by dispatch table
 
 	# Check that aliases do not duplicate the isolate name or contain null terms.
 	my ( $self, $arg_ref ) = @_;
@@ -2195,12 +2162,11 @@ sub _check_data_isolate_aliases {
 	my $pk_combination = $arg_ref->{'pk_combination'};
 	my $isolate_id     = $arg_ref->{'data'}->[ $arg_ref->{'file_header_pos'}->{'isolate_id'} ];
 	return if !BIGSdb::Utils::is_int($isolate_id);
-
 	my $isolate_name =
 	  $self->{'datastore'}->run_query( "SELECT $self->{'system'}->{'labelfield'} FROM isolates WHERE id=?",
 		$isolate_id, { cache => 'CurateBatchAddPage::check_data_isolates_aliases' } );
-
 	return if !defined $isolate_name;
+
 	if ( defined $value && $value eq $isolate_name ) {
 		$self->record_validation_message(
 			{
@@ -2301,9 +2267,8 @@ sub _record_existing_primary_key {
 		$self->_record_primary_key_problem( $args, 'Primary key already exists in the database.' );
 		return;
 	}
-	my $message        = 'Primary key already exists in the database - upload will be skipped.';
-	my $pk_combination = $args->{'pk_combination'};
-
+	my $message          = 'Primary key already exists in the database - upload will be skipped.';
+	my $pk_combination   = $args->{'pk_combination'};
 	my $already_reported = $self->_has_validation_message( $args->{'diagnostics'}, $pk_combination, 'advisory' );
 	if ( !$already_reported ) {
 		$self->record_validation_message(
@@ -2337,15 +2302,12 @@ sub _check_data_primary_key {
 
 sub _check_data_loci {
 	my ( $self, $args ) = @_;
-
 	my $data            = $args->{'data'};
 	my $file_header_pos = $args->{'file_header_pos'};
-
 	my $length_varies =
 	  defined $file_header_pos->{'length_varies'}
 	  ? $data->[ $file_header_pos->{'length_varies'} ]
 	  : undef;
-
 	my $length =
 	  defined $file_header_pos->{'length'}
 	  ? $data->[ $file_header_pos->{'length'} ]
@@ -2361,12 +2323,10 @@ sub _check_data_loci {
 			}
 		);
 	}
-
 	my $locus =
 	  defined $file_header_pos->{'id'}
 	  ? $data->[ $file_header_pos->{'id'} ]
 	  : undef;
-
 	if ( defined $locus && $locus =~ /[^\w_\-']/x ) {
 		$self->record_validation_message(
 			{
@@ -2389,7 +2349,6 @@ sub check_data_duplicates {
 	return if !$arg_ref->{'unique_field'}->{$field};
 	if ( $self->{'unique_values'}->{$field}->{$value} ) {
 		my $message = "Unique field '$field' already has a value of '$value' set within this submission.";
-
 		$self->record_field_problem( $field, $message, $arg_ref->{'pk_combination'}, $arg_ref->{'diagnostics'} );
 		${ $arg_ref->{'special_problem'} } = 1;
 	}
@@ -2397,7 +2356,7 @@ sub check_data_duplicates {
 	return;
 }
 
-sub _check_data_allele_designations {
+sub _check_data_allele_designations {    ## no critic (ProhibitUnusedPrivateSubroutines) #Called by dispatch table
 	my ( $self, $args ) = @_;
 	return if $args->{'field'} ne 'allele_id';
 	my $file_header_pos = $args->{'file_header_pos'};
@@ -2421,9 +2380,7 @@ sub _check_data_allele_designations {
 	{
 		$message = "Value is invalid - it must match the regular expression /$format->{'allele_id_regex'}/.";
 	}
-
 	return if !defined $message;
-
 	$self->record_validation_message(
 		{
 			diagnostics    => $args->{'diagnostics'},
@@ -2436,7 +2393,7 @@ sub _check_data_allele_designations {
 	return;
 }
 
-sub _check_data_scheme_group_group_members {
+sub _check_data_scheme_group_group_members {   ## no critic (ProhibitUnusedPrivateSubroutines) #Called by dispatch table
 	my ( $self, $arg_ref ) = @_;
 	return if $arg_ref->{'field'} ne 'group_id';
 	my $data            = $arg_ref->{'data'};
@@ -2445,7 +2402,6 @@ sub _check_data_scheme_group_group_members {
 	my $group_id        = $data->[ $file_header_pos->{'group_id'} ];
 	return if !defined $parent_group_id || !defined $group_id;
 	return if $parent_group_id ne $group_id;
-
 	$self->record_validation_message(
 		{
 			diagnostics    => $arg_ref->{'diagnostics'},
@@ -2458,7 +2414,7 @@ sub _check_data_scheme_group_group_members {
 	return;
 }
 
-sub _check_retired_allele_ids {
+sub _check_retired_allele_ids {    ## no critic (ProhibitUnusedPrivateSubroutines) #Called by dispatch table
 	my ( $self, $arg_ref ) = @_;
 	return if $arg_ref->{'field'} ne 'allele_id';
 	my $data            = $arg_ref->{'data'};
@@ -2466,11 +2422,9 @@ sub _check_retired_allele_ids {
 	my $locus           = $data->[ $file_header_pos->{'locus'} ];
 	my $allele_id       = $data->[ $file_header_pos->{'allele_id'} ];
 	return if !defined $locus || !defined $allele_id;
-
 	my $exists = $self->{'datastore'}
 	  ->run_query( 'SELECT EXISTS (SELECT * FROM sequences WHERE (locus,allele_id)=(?,?))', [ $locus, $allele_id ] );
 	return if !$exists;
-
 	$self->record_validation_message(
 		{
 			diagnostics    => $arg_ref->{'diagnostics'},
@@ -2483,14 +2437,13 @@ sub _check_retired_allele_ids {
 	return;
 }
 
-sub _check_retired_profile_id {
+sub _check_retired_profile_id {    ## no critic (ProhibitUnusedPrivateSubroutines) #Called by dispatch table
 	my ( $self,  $arg_ref )         = @_;
 	my ( $field, $file_header_pos ) = @{$arg_ref}{qw(field file_header_pos)};
 	my $scheme_id = $arg_ref->{'data'}->[ $file_header_pos->{'scheme_id'} ];
 	return if !BIGSdb::Utils::is_int($scheme_id);
 	if ( $field eq 'profile_id' ) {
 		my $profile_id = $arg_ref->{'data'}->[ $file_header_pos->{'profile_id'} ];
-
 		if ( $self->{'datastore'}->profile_exists( $scheme_id, $profile_id ) ) {
 			$self->record_validation_message(
 				{
@@ -2503,7 +2456,6 @@ sub _check_retired_profile_id {
 			${ $arg_ref->{'special_problem'} } = 1;
 		}
 	}
-
 	if (   $field eq 'scheme_id'
 		&& !$self->is_admin
 		&& !$self->{'datastore'}->is_scheme_curator( $scheme_id, $self->get_curator_id ) )
@@ -2521,14 +2473,12 @@ sub _check_retired_profile_id {
 	return;
 }
 
-sub _check_retired_isolate_id {
+sub _check_retired_isolate_id {    ## no critic (ProhibitUnusedPrivateSubroutines) #Called by dispatch table
 	my ( $self, $arg_ref ) = @_;
 	return if $arg_ref->{'field'} ne 'isolate_id';
 	my $isolate_id = $arg_ref->{'data'}->[ $arg_ref->{'file_header_pos'}->{'isolate_id'} ];
-
 	return if !BIGSdb::Utils::is_int($isolate_id);
 	return if !$self->{'datastore'}->isolate_exists($isolate_id);
-
 	$self->record_validation_message(
 		{
 			diagnostics    => $arg_ref->{'diagnostics'},
@@ -2946,9 +2896,7 @@ sub _prefetch_occupied_isolate_ids {
 	my $qry =
 		'SELECT id FROM isolates WHERE id BETWEEN ? AND ? '
 	  . 'UNION SELECT isolate_id AS id FROM retired_isolates WHERE isolate_id BETWEEN ? AND ?';
-	my $occupied = $self->{'datastore'}->run_query(
-		$qry, [ $id, $end_id, $id, $end_id ], { fetch => 'col_arrayref' }
-	);
+	my $occupied = $self->{'datastore'}->run_query( $qry, [ $id, $end_id, $id, $end_id ], { fetch => 'col_arrayref' } );
 	$cache->{'start'}    = $id;
 	$cache->{'end'}      = $end_id;
 	$cache->{'occupied'} = { map { $_ => 1 } @$occupied };
@@ -2958,7 +2906,6 @@ sub _prefetch_occupied_isolate_ids {
 sub _is_id_used_in_batch {
 	my ( $self, $table, $id, $cache ) = @_;
 	return $self->_is_id_used( $table, $id ) if $table ne 'isolates';
-
 	if ( !defined $cache->{'start'} || $id < $cache->{'start'} || $id > $cache->{'end'} ) {
 		$self->_prefetch_occupied_isolate_ids( $id, $cache );
 	}
