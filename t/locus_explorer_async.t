@@ -20,6 +20,21 @@ Log::Log4perl->easy_init($OFF);
 		my ( $self, $job_id ) = @_;
 		return $self->{'params'}->{$job_id};
 	}
+
+	sub find_reusable_jobs {
+		my ($self) = @_;
+		return $self->{'reusable_jobs'} // [];
+	}
+
+	sub job_data_exists {
+		my ( $self, $job_id, $key ) = @_;
+		return exists $self->{'data'}->{$job_id}->{$key};
+	}
+
+	sub get_job_data {
+		my ( $self, $job_id, $key ) = @_;
+		return $self->{'data'}->{$job_id}->{$key};
+	}
 }
 {
 
@@ -40,6 +55,18 @@ Log::Log4perl->easy_init($OFF);
 	}
 
 	sub get_set_id {
+		return;
+	}
+
+	sub _print_variation_results {
+		my ( $self, $locus, $records, $options ) = @_;
+		$self->{'rendered_job'} = $options->{'job_id'};
+		return;
+	}
+
+	sub _print_alignment_wait {
+		my ( $self, $job_id, $count ) = @_;
+		$self->{'waiting_job'} = $job_id;
 		return;
 	}
 }
@@ -75,6 +102,68 @@ sub make_plugin {
 	  },
 	  'MockAsyncLocusExplorer';
 }
+
+sub make_reusable_plugin {
+	my ($status) = @_;
+	my $plugin   = make_plugin();
+	my $job_id   = 'BIGSdb_12345';
+	my $manager  = $plugin->{'jobManager'};
+	$manager->{'reusable_jobs'}               = [$job_id];
+	$manager->{'jobs'}->{$job_id}->{'status'} = $status;
+	$manager->{'data'}->{$job_id}             = {
+		alignment  => [ { id => '1', sequence => 'ACGT' }, { id => '2', sequence => 'A-GT' } ],
+		site_stats => [ { position => 1 }, { position => 2 }, { position => 3 }, { position => 4 } ]
+	};
+	return $plugin;
+}
+subtest 'Reuse completed alignment' => sub {
+	my $plugin     = make_reusable_plugin('finished');
+	my $submission = { parameters => { input_digest => 'test_digest' } };
+	ok( $plugin->_reuse_alignment( $submission, 2 ), 'Completed alignment reused' );
+	is( $plugin->{'rendered_job'}, 'BIGSdb_12345', 'Existing results rendered' );
+	ok( !defined $plugin->{'waiting_job'}, 'No waiting interface required' );
+};
+subtest 'Reuse running alignment' => sub {
+	my $plugin     = make_reusable_plugin('started');
+	my $submission = { parameters => { input_digest => 'test_digest' } };
+	ok( $plugin->_reuse_alignment( $submission, 2 ), 'Running alignment reused' );
+	is( $plugin->{'waiting_job'}, 'BIGSdb_12345', 'Existing job monitored' );
+	ok( !defined $plugin->{'rendered_job'}, 'No premature result rendering' );
+};
+subtest 'Reuse queued alignment' => sub {
+	my $plugin     = make_reusable_plugin('submitted');
+	my $submission = { parameters => { input_digest => 'test_digest' } };
+	ok( $plugin->_reuse_alignment( $submission, 2 ), 'Queued alignment reused' );
+	is( $plugin->{'waiting_job'}, 'BIGSdb_12345', 'Existing queued job monitored' );
+};
+subtest 'Do not reuse incomplete alignment' => sub {
+	my $plugin = make_reusable_plugin('finished');
+	delete $plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'site_stats'};
+	my $submission = { parameters => { input_digest => 'test_digest' } };
+	ok( !$plugin->_reuse_alignment( $submission, 2 ), 'Incomplete alignment rejected' );
+	ok( !defined $plugin->{'rendered_job'},           'Incomplete results not rendered' );
+};
+subtest 'Do not reuse different sequence snapshot' => sub {
+	my $plugin     = make_reusable_plugin('finished');
+	my $submission = { parameters => { input_digest => 'different_digest' } };
+	ok( !$plugin->_reuse_alignment( $submission, 2 ), 'Different input digest rejected' );
+};
+subtest 'Do not reuse unauthorised alignment' => sub {
+	my $plugin = make_reusable_plugin('finished');
+	$plugin->{'guid'} = 'different_guid';
+	my $submission = { parameters => { input_digest => 'test_digest' } };
+	ok( !$plugin->_reuse_alignment( $submission, 2 ), 'Unauthorised alignment rejected' );
+};
+subtest 'Do not reuse failed alignment' => sub {
+	my $plugin     = make_reusable_plugin('failed');
+	my $submission = { parameters => { input_digest => 'test_digest' } };
+	ok( !$plugin->_reuse_alignment( $submission, 2 ), 'Failed alignment rejected' );
+};
+subtest 'No reusable alignment' => sub {
+	my $plugin     = make_plugin();
+	my $submission = { parameters => { input_digest => 'test_digest' } };
+	ok( !$plugin->_reuse_alignment( $submission, 2 ), 'No reusable job found' );
+};
 ## no critic (Subroutines::ProtectPrivateSubs)
 subtest 'Authorised alignment task' => sub {
 	my $plugin = make_plugin();

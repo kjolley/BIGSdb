@@ -9,3 +9,6 @@ ON UPDATE CASCADE
 );
 
 GRANT SELECT,UPDATE,INSERT,DELETE ON job_data TO apache,bigsdb;
+CREATE INDEX jobs_fingerprint_idx ON jobs
+(fingerprint,dbase_config,module)
+WHERE status IN ('finished','started','submitted');

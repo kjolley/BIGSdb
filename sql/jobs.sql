@@ -20,6 +20,9 @@ PRIMARY KEY(id)
 );
 
 GRANT SELECT,UPDATE,INSERT,DELETE ON jobs TO apache,bigsdb;
+CREATE INDEX jobs_fingerprint_idx ON jobs
+(fingerprint,dbase_config,module)
+WHERE status IN ('finished','started','submitted');
 
 CREATE TABLE params (
 job_id text NOT NULL,

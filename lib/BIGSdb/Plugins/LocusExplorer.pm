@@ -832,17 +832,19 @@ sub _start_alignment {
 	};
 	my $set_id = $self->get_set_id;
 	$params->{'set_id'} = $set_id if defined $set_id;
-	my $job_id = $self->{'jobManager'}->add_job(
-		{
-			dbase_config => $self->{'instance'},
-			ip_address   => $q->remote_host,
-			module       => 'SequenceAlignment',
-			username     => $self->{'username'},
-			no_progress  => 1,
-			parameters   => $params,
-			data         => { input => $records }
-		}
-	);
+	my $submission = {
+		dbase_config => $self->{'instance'},
+		ip_address   => $q->remote_host,
+		module       => 'SequenceAlignment',
+		username     => $self->{'username'},
+		no_progress  => 1,
+		parameters   => $params
+	};
+	my $count = scalar @$records;
+	return if $self->_reuse_alignment( $submission, $count );
+	$submission->{'data'} = { input => $records };
+	my $job_id = $self->{'jobManager'}->add_job($submission);
+
 	if ( !defined $job_id ) {
 		$self->print_bad_status( { message => q(The alignment could not be submitted. Please try again later.) } );
 		return;
@@ -853,15 +855,9 @@ sub _start_alignment {
 		return;
 	}
 	if ( $job->{'status'} =~ /\Arejected\s+-\s+duplicate\s+job\s+\(([^)]+)\)\z/x ) {
-		my $existing_id = $1;
-		my $existing    = $self->_get_authorised_alignment_job($existing_id);
-		if (   $existing
-			&& $existing->{'params'}->{'input_digest'} eq $digest )
-		{
-			$job_id = $existing_id;
-		}
+		return if $self->_reuse_alignment( $submission, $count );
 	}
-	$self->_print_alignment_wait( $job_id, scalar @$records );
+	$self->_print_alignment_wait( $job_id, $count );
 	return;
 }
 
@@ -957,17 +953,22 @@ sub _analysis_results {
 		$self->print_bad_status( { message => q(Alignment results are not available.) } );
 		return;
 	}
+	if ( !$self->_print_completed_alignment( $job_id, $task ) ) {
+		$self->print_bad_status( { message => q(The alignment results are incomplete or have expired.) } );
+	}
+	return;
+}
+
+sub _print_completed_alignment {
+	my ( $self, $job_id, $task ) = @_;
 	my $manager = $self->{'jobManager'};
 	my $records = $manager->get_job_data( $job_id, 'alignment' );
 	my $sites   = $manager->get_job_data( $job_id, 'site_stats' );
-	if (   ref $records ne 'ARRAY'
-		|| !@$records
-		|| ref $sites ne 'ARRAY'
-		|| !@$sites )
-	{
-		$self->print_bad_status( { message => q(The alignment results are incomplete or have expired.) } );
-		return;
-	}
+	return
+		 if ref $records ne 'ARRAY'
+	  || !@$records
+	  || ref $sites ne 'ARRAY'
+	  || !@$sites;
 	$self->_print_variation_results(
 		$task->{'params'}->{'locus'},
 		$records,
@@ -976,6 +977,30 @@ sub _analysis_results {
 			sites  => $sites
 		}
 	);
+	return 1;
+}
+
+sub _reuse_alignment {
+	my ( $self, $submission, $count ) = @_;
+	my $manager = $self->{'jobManager'};
+	my $job_ids = $manager->find_reusable_jobs($submission);
+	foreach my $job_id ( @{ $job_ids // [] } ) {
+		my $task = $self->_get_authorised_alignment_job($job_id);
+		next if !$task;
+		next
+		  if ( $task->{'params'}->{'input_digest'} // q() ) ne $submission->{'parameters'}->{'input_digest'};
+		my $status = $task->{'job'}->{'status'};
+		if ( $status eq 'finished' ) {
+			next     if !$manager->job_data_exists( $job_id, 'alignment' );
+			next     if !$manager->job_data_exists( $job_id, 'site_stats' );
+			return 1 if $self->_print_completed_alignment( $job_id, $task );
+			next;
+		}
+		if ( $status eq 'started' || $status eq 'submitted' ) {
+			$self->_print_alignment_wait( $job_id, $count );
+			return 1;
+		}
+	}
 	return;
 }
 
