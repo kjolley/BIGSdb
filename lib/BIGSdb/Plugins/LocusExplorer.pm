@@ -30,9 +30,10 @@ use BIGSdb::SequenceAnalysis qw(
 use BIGSdb::Utils;
 use BIGSdb::Constants qw(TEXT_FILE);
 use Digest::SHA       qw(sha256_hex);
-use JSON              qw(encode_json);
+use JSON              qw(encode_json decode_json);
 use Time::Local       qw(timegm);
 use Log::Log4perl     qw(get_logger);
+use Fcntl             qw(O_WRONLY O_CREAT O_EXCL);
 my $logger = get_logger('BIGSdb.Plugins');
 use Bio::SeqIO;
 use constant MAX_INSTANT_RUN => 100;
@@ -788,28 +789,16 @@ sub _get_overview_chart_data {
 
 sub _print_immediate_variation {
 	my ( $self, $context, $records ) = @_;
-	my $prefix   = BIGSdb::Utils::get_random();
-	my $seq_file = "$prefix.txt";
-	my $path     = "$self->{'config'}->{'secure_tmp_dir'}/$seq_file";
-	if ( !open( my $fh, '>', $path ) ) {
-		$logger->error("Cannot open $path: $!");
+	my $resource_id = $self->_store_local_alignment_resource( $context, $records );
+	if ( !$resource_id ) {
 		$self->print_bad_status( { message => q(Cannot prepare sequence data.) } );
 		return;
-	} else {
-		foreach my $record (@$records) {
-			say $fh ">$record->{'id'}";
-			say $fh $record->{'sequence'};
-		}
-		if ( !close $fh ) {
-			$logger->error("Cannot close $path: $!");
-			return;
-		}
 	}
 	$self->_print_variation_results(
 		$context->{'locus'},
 		$records,
 		{
-			seq_file => $seq_file
+			resource_id => $resource_id
 		}
 	);
 	return;
@@ -817,9 +806,9 @@ sub _print_immediate_variation {
 
 sub _start_alignment {
 	my ( $self, $context, $records ) = @_;
-	my $q    = $self->{'cgi'};
-	my $guid = $self->get_guid;
-	if ( !$guid ) {
+	my $q     = $self->{'cgi'};
+	my $owner = $self->get_analysis_owner;
+	if ( !$owner ) {
 		$self->print_bad_status( { message => q(A browser session is required for this analysis.) } );
 		return;
 	}
@@ -828,8 +817,10 @@ sub _start_alignment {
 		locus        => $context->{'locus'},
 		data_type    => $context->{'locus_info'}->{'data_type'},
 		input_digest => $digest,
-		owner_guid   => $guid
+		owner_type   => $owner->{'type'}
 	};
+	$params->{'owner_digest'} = $owner->{'digest'}
+	  if $owner->{'type'} eq 'session';
 	my $set_id = $self->get_set_id;
 	$params->{'set_id'} = $set_id if defined $set_id;
 	my $submission = {
@@ -874,9 +865,14 @@ sub _get_authorised_alignment_job {
 	return if ( $job->{'username'} // q() ) ne $username;
 	my $params = $manager->get_job_params($job_id);
 	return if ref $params ne 'HASH';
-	my $guid = $self->get_guid;
-	return if !$guid;
-	return if ( $params->{'owner_guid'} // q() ) ne $guid;
+	return
+	  if !$self->analysis_owner_matches(
+		{
+			type     => $params->{'owner_type'},
+			username => $job->{'username'},
+			digest   => $params->{'owner_digest'}
+		}
+	  );
 	my $set_id = $self->get_set_id;
 	return if ( $params->{'set_id'} // q() ) ne ( $set_id // q() );
 	my ( $display_loci, undef ) = $self->{'datastore'}->get_locus_list(
@@ -1586,12 +1582,16 @@ sub get_snp_schematic {
 		foreach my $base ( sort { $counts->{$b} <=> $counts->{$a} || $a cmp $b } keys %$counts ) {
 			my $prop  = $counts->{$base} / $seq_count;
 			my $class = $self->_get_prop_class($prop);
-			if ( $seq_file || $options->{'job_id'} ) {
+			if ( $seq_file || $options->{'job_id'} || $options->{'resource_id'} ) {
 				my $pos = $i + 1;
-				my $resource =
-				  $options->{'job_id'}
-				  ? "job_id=$options->{'job_id'}"
-				  : "file=$seq_file";
+				my $resource;
+				if ( $options->{'job_id'} ) {
+					$resource = "job_id=$options->{'job_id'}";
+				} elsif ( $options->{'resource_id'} ) {
+					$resource = "resource_id=$options->{'resource_id'}";
+				} else {
+					$resource = "file=$seq_file";
+				}
 				$linebuffer[$linenumber] .=
 					qq(<a href="$self->{'system'}->{'script_name'}?db=$self->{'instance'}&amp;)
 				  . q(page=plugin&amp;name=LocusExplorer&amp;analysis=snp&amp;function=siteExplorer&amp;)
@@ -1638,35 +1638,16 @@ sub get_snp_schematic {
 
 sub _get_site_explorer_records {
 	my ( $self, $locus ) = @_;
-	my $q      = $self->{'cgi'};
-	my $job_id = $q->param('job_id');
-	if ( defined $job_id ) {
-		my $task = $self->_get_authorised_alignment_job($job_id);
-		return if !$task;
-		return if $task->{'job'}->{'status'} ne 'finished';
-		return if $task->{'params'}->{'locus'} ne $locus;
-		return $self->{'jobManager'}->get_job_data( $job_id, 'alignment' );
-	}
-	my $temp_file = $q->param('file');
-	return if !defined $temp_file;
-	return if $temp_file !~ /\A(BIGSdb_[0-9_]+\.(?:txt|aligned))\z/x;
-	$temp_file = $1;
-	my $path = "$self->{'config'}->{'secure_tmp_dir'}/$temp_file";
-	return if !-e $path;
-	my $seqio_object = Bio::SeqIO->new(
-		-file   => $path,
-		-format => 'Fasta'
+	my $q        = $self->{'cgi'};
+	my $resource = $self->_get_alignment_resource(
+		{
+			locus       => $locus,
+			job_id      => scalar $q->param('job_id'),
+			resource_id => scalar $q->param('resource_id')
+		}
 	);
-	my @records;
-
-	while ( my $seq_object = $seqio_object->next_seq ) {
-		push @records,
-		  {
-			id       => $seq_object->id,
-			sequence => $seq_object->seq
-		  };
-	}
-	return \@records;
+	return if !$resource;
+	return $resource->{'records'};
 }
 
 sub _get_seq_ruler {
@@ -2103,5 +2084,90 @@ sub requires_analysis_session {
 	return if $function eq 'analysisResults';
 	return if $function eq 'siteExplorer';
 	return 1;
+}
+
+sub _store_local_alignment_resource {
+	my ( $self, $context, $records ) = @_;
+	my $owner = $self->get_analysis_owner;
+	return if !$owner;
+	my $resource_id = BIGSdb::Utils::secure_random_hex(32);
+	my $resource    = {
+		version   => 1,
+		instance  => $self->{'instance'},
+		locus     => $context->{'locus'},
+		data_type => $context->{'locus_info'}->{'data_type'},
+		set_id    => scalar $self->get_set_id,
+		owner     => $owner,
+		created   => time,
+		records   => $records
+	};
+	my $json = encode_json($resource);
+	my $path = "$self->{'config'}->{'secure_tmp_dir'}/BIGSdb_$resource_id.analysis";
+	if ( !sysopen( my $fh, $path, O_WRONLY | O_CREAT | O_EXCL, 0600 ) ) {
+		$logger->error("Cannot create alignment resource $path: $!");
+		return;
+	} else {
+		binmode $fh, ':raw';
+		my $written = print $fh $json;
+		my $closed  = close $fh;
+		if ( !$written || !$closed ) {
+			$logger->error("Cannot write alignment resource $path: $!");
+			unlink $path;
+			return;
+		}
+	}
+	return $resource_id;
+}
+
+sub _get_local_alignment_resource {
+	my ( $self, $resource_id, $locus ) = @_;
+	return if !defined $resource_id;
+	return if $resource_id !~ /\A([0-9a-f]{64})\z/x;
+	$resource_id = $1;
+	my $path = "$self->{'config'}->{'secure_tmp_dir'}/BIGSdb_$resource_id.analysis";
+	return if !-f $path;
+	return if -l $path;
+	my $resource;
+	eval {
+		my $json_ref = BIGSdb::Utils::slurp($path);
+		$resource = decode_json($$json_ref);
+	};
+	if ($@) {
+		$logger->error("Cannot read alignment resource $path: $@");
+		return;
+	}
+	return if ref $resource ne 'HASH';
+	return if ( $resource->{'version'}  // 0 ) != 1;
+	return if ( $resource->{'instance'} // q() ) ne $self->{'instance'};
+	return if ( $resource->{'locus'}    // q() ) ne $locus;
+	my $set_id = $self->get_set_id;
+	return if ( $resource->{'set_id'} // q() ) ne ( $set_id // q() );
+	return if !$self->analysis_owner_matches( $resource->{'owner'} );
+	return if ref $resource->{'records'} ne 'ARRAY';
+	return if !@{ $resource->{'records'} };
+	return $resource;
+}
+
+sub _get_alignment_resource {
+	my ( $self, $options ) = @_;
+	my $locus = $options->{'locus'};
+	return if !defined $locus;
+	if ( defined $options->{'job_id'} ) {
+		return if defined $options->{'resource_id'};
+		my $job_id = $options->{'job_id'};
+		my $task   = $self->_get_authorised_alignment_job($job_id);
+		return if !$task;
+		return if $task->{'job'}->{'status'} ne 'finished';
+		return if $task->{'params'}->{'locus'} ne $locus;
+		my $records = $self->{'jobManager'}->get_job_data( $job_id, 'alignment' );
+		return if ref $records ne 'ARRAY';
+		return if !@$records;
+		return {
+			locus     => $locus,
+			data_type => $task->{'params'}->{'data_type'},
+			records   => $records
+		};
+	}
+	return $self->_get_local_alignment_resource( $options->{'resource_id'}, $locus );
 }
 1;
