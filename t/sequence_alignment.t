@@ -3,8 +3,9 @@ use strict;
 use warnings;
 use 5.010;
 use Test::More;
-use File::Temp                                  qw(tempdir);
-use BIGSdb::Plugins::Helpers::SequenceAlignment qw(write_fasta read_fasta align_sequences validate_alignment);
+use File::Temp qw(tempdir);
+use BIGSdb::Plugins::Helpers::SequenceAlignment
+  qw(write_fasta read_fasta align_sequences validate_alignment align_protein_sequences);
 my $dir    = tempdir( CLEANUP => 1 );
 my $input  = [ { id => 'a', sequence => 'ACGT', weight => 2 }, { id => 'b', sequence => 'AGT' } ];
 my $output = [ { id => 'b', sequence => 'a-gt' }, { id => 'a', sequence => 'ACGT' } ];
@@ -55,4 +56,30 @@ SKIP: {
 	my $aligned = align_sequences( $input, { mafft_path => $ENV{'BIGSDB_TEST_MAFFT'}, tmp_dir => $dir } );
 	is( scalar @$aligned, 2, 'Real MAFFT' );
 }
+subtest 'Protein stop restoration' => sub {
+	my $records = [
+		{
+			id       => 'protein_1',
+			sequence => 'MK*AX',
+			weight   => 3
+		}
+	];
+	my $aligned = align_protein_sequences($records);
+	is( $aligned->[0]->{'sequence'}, 'MK*AX', 'Internal stop and original unknown residue preserved' );
+	is( $aligned->[0]->{'weight'},   3,       'Protein weight preserved' );
+};
+subtest 'Restore stops across alignment gaps' => sub {
+	my $records = [ { id => 'protein_1', sequence => 'MK*AX' }, { id => 'protein_2', sequence => 'MKAX' } ];
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::Helpers::SequenceAlignment::align_sequences = sub {
+			($input) = @_;
+			is( $input->[0]->{'sequence'}, 'MKXAX', 'Stop masked before alignment' );
+			return [ { id => 'protein_1', sequence => 'MKXAX' }, { id => 'protein_2', sequence => 'MK-AX' } ];
+		};
+		my $aligned = align_protein_sequences($records);
+		is( $aligned->[0]->{'sequence'}, 'MK*AX', 'Original stop restored' );
+		is( $aligned->[1]->{'sequence'}, 'MK-AX', 'Alignment gap retained' );
+	}
+};
 done_testing;

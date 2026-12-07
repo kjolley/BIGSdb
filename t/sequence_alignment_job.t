@@ -154,4 +154,104 @@ subtest 'Result storage failure' => sub {
 	ok( !exists $data->{'alignment'}, 'No partial alignment result' );
 	ok( !exists $data->{'metadata'},  'No partial metadata result' );
 };
+subtest 'Translation and protein grouping job' => sub {
+	my $plugin = make_plugin(
+		[
+			{ id => '1', sequence => 'ATGAAAGCTTAA' },
+			{ id => '2', sequence => 'ATGAAGGCTTAA' },
+			{ id => '3', sequence => 'ATGAAAGTTTAA' }
+		]
+	);
+	$plugin->run_job(
+		'test_job',
+		{
+			operation         => 'translate',
+			data_type         => 'DNA',
+			orf               => 1,
+			translation_table => 11
+		}
+	);
+	my $data = $plugin->{'jobManager'}->{'data'}->{'test_job'};
+	is( scalar @{ $data->{'protein_groups'} },                 2,         'Two distinct proteins' );
+	is( scalar @{ $data->{'alignment'} },                      2,         'Two protein alignment records' );
+	is( $data->{'protein_groups'}->[0]->{'sequence'},          'MKA',     'Correct dominant protein' );
+	is( $data->{'protein_groups'}->[0]->{'weight'},            2,         'Identical proteins grouped' );
+	is( $data->{'summary'}->{'allele_count'},                  3,         'Three allele definitions' );
+	is( $data->{'metadata'}->{'data_type'},                    'peptide', 'Peptide result type' );
+	is( $data->{'metadata'}->{'translation_table'},            11,        'Correct codon table' );
+	is( $data->{'site_stats'}->[2]->{'sequence_count'},        3,         'Allele-weighted statistics' );
+	is( $data->{'unique_site_stats'}->[2]->{'sequence_count'}, 2,         'Unique-protein-weighted statistics' );
+};
+subtest 'Variable-length protein alignment' => sub {
+	my $plugin = make_plugin( [ { id => '1', sequence => 'ATGAAAGCT' }, { id => '2', sequence => 'ATGAAA' } ] );
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::SequenceAlignment::align_protein_sequences = sub {
+			my ($records) = @_;
+			is( scalar @$records, 2, 'Distinct proteins passed to aligner' );
+			return [ map { +{ %$_, sequence => length( $_->{'sequence'} ) == 2 ? 'MK-' : $_->{'sequence'} } }
+				  @$records ];
+		};
+		$plugin->run_job(
+			'test_job',
+			{
+				operation => 'translate',
+				data_type => 'DNA'
+			}
+		);
+	}
+	my $data = $plugin->{'jobManager'}->{'data'}->{'test_job'};
+	is( $data->{'metadata'}->{'alignment_length'}, 3, 'Correct alignment length' );
+	is( $data->{'site_stats'}->[2]->{'gap_count'}, 1, 'Protein alignment gap counted' );
+};
+subtest 'Empty protein excluded from alignment' => sub {
+	my $plugin = make_plugin(
+		[ { id => '1', sequence => 'ATGAAA' }, { id => '2', sequence => 'TAA' }, { id => '3', sequence => 'AT' } ] );
+	$plugin->run_job(
+		'test_job',
+		{
+			operation => 'translate',
+			data_type => 'DNA'
+		}
+	);
+	my $data = $plugin->{'jobManager'}->{'data'}->{'test_job'};
+	is( scalar @{ $data->{'protein_groups'} },           2, 'Empty protein group retained' );
+	is( scalar @{ $data->{'alignment'} },                1, 'Only non-empty protein aligned' );
+	is( $data->{'summary'}->{'empty_translation_count'}, 2, 'Two empty translations' );
+	is( $data->{'summary'}->{'translated_allele_count'}, 1, 'One non-empty translation' );
+	is( scalar @{ $data->{'translation_stats'} },        3, 'All alleles represented in statistics' );
+};
+subtest 'All translations empty' => sub {
+	my $plugin = make_plugin( [ { id => '1', sequence => 'TAA' }, { id => '2', sequence => 'AT' } ] );
+	$plugin->run_job(
+		'test_job',
+		{
+			operation => 'translate',
+			data_type => 'DNA'
+		}
+	);
+	my $data = $plugin->{'jobManager'}->{'data'}->{'test_job'};
+	is_deeply( $data->{'alignment'},  [], 'No protein alignment' );
+	is_deeply( $data->{'site_stats'}, [], 'No position statistics' );
+	is( $data->{'summary'}->{'empty_translation_count'}, 2, 'Both translations empty' );
+};
+subtest 'Alternative genetic code' => sub {
+	my $plugin = make_plugin( [ { id => '1', sequence => 'ATGTGA' } ] );
+	$plugin->run_job(
+		'test_job',
+		{
+			operation         => 'translate',
+			data_type         => 'DNA',
+			translation_table => 4
+		}
+	);
+	my $data = $plugin->{'jobManager'}->{'data'}->{'test_job'};
+	is( $data->{'protein_groups'}->[0]->{'sequence'}, 'MW', 'Alternative genetic code respected' );
+	is( $data->{'metadata'}->{'translation_table'},   4,    'Genetic code recorded' );
+};
+subtest 'Invalid computational operation' => sub {
+	my $plugin = make_plugin( [ { id => '1', sequence => 'ATG' } ] );
+	eval { $plugin->run_job( 'test_job', { operation => 'invalid' } ); };
+	isa_ok( $@, 'BIGSdb::Exception::Plugin' );
+};
 done_testing;

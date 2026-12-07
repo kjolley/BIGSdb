@@ -24,9 +24,17 @@ use warnings;
 use 5.010;
 use parent qw(BIGSdb::Plugin);
 use BIGSdb::Exceptions;
-use BIGSdb::Plugins::Helpers::SequenceAlignment qw(align_sequences);
-use BIGSdb::SequenceAnalysis                    qw(get_site_stats);
-use Log::Log4perl                               qw(get_logger);
+use BIGSdb::Plugins::Helpers::SequenceAlignment qw(
+  align_sequences
+  align_protein_sequences
+);
+use BIGSdb::SequenceAnalysis qw(
+  get_site_stats
+  get_sequence_stats
+  translate_records
+  group_identical_sequences
+);
+use Log::Log4perl qw(get_logger);
 use Try::Tiny;
 my $logger = get_logger('BIGSdb.Plugins.SequenceAlignment');
 use constant MAX_SEQUENCES => 5000;
@@ -54,13 +62,31 @@ sub run {
 
 sub run_job {
 	my ( $self, $job_id, $params ) = @_;
+	my $operation = $params->{'operation'} // 'align';
 	try {
-		$self->_run_alignment_job( $job_id, $params );
+		if ( $operation eq 'align' ) {
+			$self->_run_alignment_job( $job_id, $params );
+		} elsif ( $operation eq 'translate' ) {
+			$self->_run_translation_job( $job_id, $params );
+		} else {
+			BIGSdb::Exception::Plugin->throw('Invalid sequence analysis operation.');
+		}
 	} catch {
 		$logger->error("Job $job_id: $_");
-		BIGSdb::Exception::Plugin->throw('Sequence alignment failed.');
+		BIGSdb::Exception::Plugin->throw('Sequence analysis failed.');
 	};
 	return;
+}
+
+sub _get_aligner_options {
+	my ( $self, $data_type ) = @_;
+	return {
+		mafft_path    => $self->{'config'}->{'mafft_path'},
+		mafft_threads => $self->{'config'}->{'mafft_threads'} // 1,
+		muscle_path   => $self->{'config'}->{'muscle_path'},
+		tmp_dir       => $self->{'config'}->{'secure_tmp_dir'},
+		data_type     => $data_type
+	};
 }
 
 sub _run_alignment_job {
@@ -77,15 +103,7 @@ sub _run_alignment_job {
 	my $data_type = $params->{'data_type'} // 'DNA';
 	$self->_validate_input( $records, $data_type );
 	$manager->update_job_status( $job_id, { stage => 'Aligning sequences' } );
-	my $aligned = align_sequences(
-		$records,
-		{
-			mafft_path    => $self->{'config'}->{'mafft_path'},
-			mafft_threads => $self->{'config'}->{'mafft_threads'} // 1,
-			muscle_path   => $self->{'config'}->{'muscle_path'},
-			tmp_dir       => $self->{'config'}->{'secure_tmp_dir'}
-		}
-	);
+	my $aligned = align_sequences( $records, $self->_get_aligner_options($data_type) );
 	$manager->update_job_status( $job_id, { stage => 'Calculating site statistics' } );
 	my $sites = get_site_stats( $aligned, { data_type => $data_type } );
 	$manager->update_job_status( $job_id, { stage => 'Saving results' } );
@@ -103,6 +121,114 @@ sub _run_alignment_job {
 		}
 	);
 	return;
+}
+
+sub _run_translation_job {
+	my ( $self, $job_id, $params ) = @_;
+	my $manager = $self->{'jobManager'};
+	$manager->update_job_status(
+		$job_id,
+		{
+			stage            => 'Preparing sequences',
+			percent_complete => -1
+		}
+	);
+	my $records = $manager->get_job_data( $job_id, 'input' );
+	BIGSdb::Exception::Plugin->throw('Translation requires nucleotide sequences.')
+	  if ( $params->{'data_type'} // 'DNA' ) ne 'DNA';
+	$self->_validate_input( $records, 'DNA' );
+	$manager->update_job_status( $job_id, { stage => 'Translating allele sequences' } );
+	my $translated = translate_records(
+		$records,
+		{
+			orf               => $params->{'orf'}               // 1,
+			translation_table => $params->{'translation_table'} // 11
+		}
+	);
+	$manager->update_job_status( $job_id, { stage => 'Identifying distinct protein sequences' } );
+	my $groups  = group_identical_sequences($translated);
+	my $aligned = $self->_align_protein_groups( $job_id, $groups );
+	$manager->update_job_status( $job_id, { stage => 'Calculating protein statistics' } );
+	my $results = $self->_get_translation_results( $translated, $groups, $aligned, $params );
+	$manager->update_job_status( $job_id, { stage => 'Saving results' } );
+	$manager->set_job_data_batch( $job_id, $results );
+	return;
+}
+
+sub _align_protein_groups {
+	my ( $self, $job_id, $groups ) = @_;
+	my @nonempty = grep { length $_->{'sequence'} } @$groups;
+	return [] if !@nonempty;
+	my %lengths = map { length( $_->{'sequence'} ) => 1 } @nonempty;
+	return \@nonempty if keys %lengths == 1;
+	$self->{'jobManager'}->update_job_status( $job_id, { stage => 'Aligning distinct protein sequences' } );
+	return align_protein_sequences( \@nonempty, $self->_get_aligner_options('peptide') );
+}
+
+sub _get_translation_results {
+	my ( $self, $translated, $groups, $aligned, $params ) = @_;
+	my $sites         = get_site_stats( $aligned, { data_type => 'peptide' } );
+	my $unique_groups = [ map { +{ %$_, weight => 1 } } @$aligned ];
+	my $unique_sites  = get_site_stats( $unique_groups, { data_type => 'peptide' } );
+	my $translation_stats =
+	  [ map { +{ id => $_->{'id'}, weight => $_->{'weight'}, %{ $_->{'translation_stats'} } } } @$translated ];
+	my $summary = $self->_get_translation_summary( $translated, $groups, $aligned );
+	return {
+		translation_stats => $translation_stats,
+		protein_groups    => $groups,
+		alignment         => $aligned,
+		site_stats        => $sites,
+		unique_site_stats => $unique_sites,
+		summary           => $summary,
+		metadata          => {
+			operation         => 'translate',
+			data_type         => 'peptide',
+			orf               => $params->{'orf'}               // 1,
+			translation_table => $params->{'translation_table'} // 11,
+			record_count      => scalar @$aligned,
+			alignment_length  => scalar @$sites,
+			input_digest      => $params->{'input_digest'}
+		}
+	};
+}
+
+sub _get_translation_summary {
+	my ( $self, $translated, $groups, $aligned ) = @_;
+	my $summary = {
+		allele_count                  => 0,
+		translated_allele_count       => 0,
+		empty_translation_count       => 0,
+		alleles_with_internal_stops   => 0,
+		alleles_with_terminal_stop    => 0,
+		alleles_with_ambiguity        => 0,
+		alleles_with_incomplete_codon => 0,
+		protein_group_count           => scalar @$groups,
+		aligned_protein_count         => scalar @$aligned
+	};
+	foreach my $record (@$translated) {
+		my $weight = $record->{'weight'} // 1;
+		my $stats  = $record->{'translation_stats'};
+		$summary->{'allele_count'} += $weight;
+		if ( length $record->{'sequence'} ) {
+			$summary->{'translated_allele_count'} += $weight;
+		} else {
+			$summary->{'empty_translation_count'} += $weight;
+		}
+		$summary->{'alleles_with_internal_stops'} += $weight
+		  if $stats->{'internal_stops'};
+		$summary->{'alleles_with_terminal_stop'} += $weight
+		  if $stats->{'terminal_stop'};
+		$summary->{'alleles_with_ambiguity'} += $weight
+		  if $stats->{'ambiguous_count'};
+		$summary->{'alleles_with_incomplete_codon'} += $weight
+		  if $stats->{'incomplete_codon'};
+	}
+	my @nonempty = grep { length $_->{'sequence'} } @$groups;
+	my $stats    = get_sequence_stats( \@nonempty, { data_type => 'peptide' } );
+	foreach my $key (qw(min_length max_length mean_length median_length length_counts)) {
+		$summary->{$key} = $stats->{$key};
+	}
+	return $summary;
 }
 
 sub _validate_input {
