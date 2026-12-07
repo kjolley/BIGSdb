@@ -21,6 +21,7 @@ package BIGSdb::SequenceAnalysis;
 use strict;
 use warnings;
 use 5.010;
+use Bio::Tools::CodonTable;
 use Exporter qw(import);
 use Carp     qw(croak);
 our @EXPORT_OK = qw(
@@ -28,6 +29,8 @@ our @EXPORT_OK = qw(
   get_site_stats
   get_consensus
   get_length_histogram
+  translate_records
+  group_identical_sequences
 );
 
 sub _prepare {
@@ -150,8 +153,7 @@ sub get_site_stats {
 		my $gap       = $counts{'-'} // 0;
 		my $stop      = $type eq 'peptide' ? ( $counts{'*'} // 0 ) : 0;
 		my $ambiguous = $total - $n - $gap - $stop;
-		push @sites,
-		  {
+		push @sites, {
 			position             => $i + 1,
 			counts               => \%counts,
 			sequence_count       => $total,
@@ -167,7 +169,7 @@ sub get_site_stats {
 			conservation         => $n     ? $counts{ $residues[0] } / $n    : undef,
 			entropy              => $n     ? $entropy                        : undef,
 			diversity            => $n > 1 ? 1 - $same / ( $n * ( $n - 1 ) ) : undef
-		  };
+		};
 	}
 	return \@sites;
 }
@@ -312,5 +314,117 @@ sub get_consensus {
 		}
 	}
 	return $consensus;
+}
+
+sub translate_records {
+	my ( $records, $options ) = @_;
+	$options //= {};
+	croak 'Expected an options hash reference'
+	  if ref $options ne 'HASH';
+	my $orf               = $options->{'orf'}               // 1;
+	my $translation_table = $options->{'translation_table'} // 1;
+	croak 'Invalid reading frame'
+	  if ref $orf || $orf !~ /\A[1-6]\z/x;
+	croak 'Invalid translation table'
+	  if ref $translation_table
+	  || $translation_table !~ /\A[1-9][0-9]*\z/x;
+	my ( $rows, undef, undef ) =
+	  _prepare( $records, { data_type => 'DNA' } );
+	my $codon_table = Bio::Tools::CodonTable->new( -id => $translation_table );
+	croak 'Unsupported translation table'
+	  if $codon_table->id != $translation_table;
+	my @translated;
+
+	for my $i ( 0 .. $#$rows ) {
+		my ( $sequence, $weight ) = @{ $rows->[$i] };
+		croak 'Invalid nucleotide sequence for translation'
+		  if $sequence !~ /\A[ACGTRYSWKMBDHVN]*\z/x;
+		my $result = _translate_sequence( $sequence, $orf, $codon_table );
+		push @translated,
+		  {
+			%{ $records->[$i] },
+			sequence          => $result->{'sequence'},
+			weight            => $weight,
+			translation_stats => $result->{'stats'}
+		  };
+	}
+	return \@translated;
+}
+
+sub _translate_sequence {
+	my ( $sequence, $orf, $codon_table ) = @_;
+	my $nucleotide_length = length $sequence;
+	my $offset            = ( $orf - 1 ) % 3;
+	if ( $orf > 3 ) {
+		$sequence = reverse $sequence;
+		$sequence =~ tr/ACGTRYSWKMBDHVN/TGCAYRSWMKVHDBN/;
+	}
+	my $frame_length =
+		$nucleotide_length > $offset
+	  ? $nucleotide_length - $offset
+	  : 0;
+	my $remainder     = $frame_length % 3;
+	my $coding_length = $frame_length - $remainder;
+	my $coding_sequence =
+	  $coding_length
+	  ? substr( $sequence, $offset, $coding_length )
+	  : q();
+	my $protein = q();
+	for ( my $i = 0 ; $i < $coding_length ; $i += 3 ) {
+		my $codon = substr( $coding_sequence, $i, 3 );
+		$protein .= uc $codon_table->translate($codon);
+	}
+	my $terminal_stop   = $protein =~ s/\*\z//x ? 1 : 0;
+	my $internal_stops  = $protein =~ tr/*/*/;
+	my $ambiguous_count = 0;
+	foreach my $residue ( split //x, $protein ) {
+		$ambiguous_count++
+		  if $residue !~ /\A[ACDEFGHIKLMNPQRSTVWY*]\z/x;
+	}
+	return {
+		sequence => $protein,
+		stats    => {
+			nucleotide_length => $nucleotide_length,
+			coding_length     => $coding_length,
+			protein_length    => length $protein,
+			orf               => $orf,
+			translation_table => $codon_table->id,
+			terminal_stop     => $terminal_stop,
+			internal_stops    => $internal_stops,
+			ambiguous_count   => $ambiguous_count,
+			incomplete_codon  => $remainder
+		}
+	};
+}
+
+sub group_identical_sequences {
+	my ($records) = @_;
+	my ( $rows, undef, undef ) =
+	  _prepare( $records, { data_type => 'peptide' } );
+	my %groups;
+	for my $i ( 0 .. $#$rows ) {
+		my ( $sequence, $weight ) = @{ $rows->[$i] };
+		my $id = $records->[$i]->{'id'};
+		croak 'Sequence identifier required for grouping'
+		  if !defined $id || ref $id || $id eq q();
+		$groups{$sequence} //= {
+			sequence   => $sequence,
+			weight     => 0,
+			allele_ids => []
+		};
+		$groups{$sequence}->{'weight'} += $weight;
+		push @{ $groups{$sequence}->{'allele_ids'} }, $id;
+	}
+	my @grouped;
+	my $group_number = 0;
+	foreach my $sequence ( sort { $groups{$b}->{'weight'} <=> $groups{$a}->{'weight'} || $a cmp $b } keys %groups ) {
+		$group_number++;
+		push @grouped,
+		  {
+			id => "protein_$group_number",
+			%{ $groups{$sequence} }
+		  };
+	}
+	return \@grouped;
 }
 1;
