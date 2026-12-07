@@ -322,7 +322,7 @@ sub translate_records {
 	croak 'Expected an options hash reference'
 	  if ref $options ne 'HASH';
 	my $orf               = $options->{'orf'}               // 1;
-	my $translation_table = $options->{'translation_table'} // 1;
+	my $translation_table = $options->{'translation_table'} // 11;
 	croak 'Invalid reading frame'
 	  if ref $orf || $orf !~ /\A[1-6]\z/x;
 	croak 'Invalid translation table'
