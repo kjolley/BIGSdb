@@ -25,7 +25,13 @@ use Carp       qw(croak);
 use File::Temp qw(tempdir);
 use File::Path qw(remove_tree);
 use POSIX      qw(_exit);
-our @EXPORT_OK = qw(write_fasta read_fasta align_sequences validate_alignment);
+our @EXPORT_OK = qw(
+  write_fasta
+  read_fasta
+  align_sequences
+  validate_alignment
+  align_protein_sequences
+);
 
 sub write_fasta {
 	my ( $filename, $records ) = @_;
@@ -122,6 +128,52 @@ sub align_sequences {
 	return $result;
 }
 
+sub align_protein_sequences {
+	my ( $records, $options ) = @_;
+	$options //= {};
+	croak 'Expected sequence records'
+	  if ref $records ne 'ARRAY';
+	my @masked;
+	foreach my $record (@$records) {
+		croak 'Invalid protein sequence'
+		  if ref $record ne 'HASH'
+		  || !defined $record->{'sequence'}
+		  || $record->{'sequence'} !~ /\A[A-Za-z*]+\z/x;
+		my $sequence = $record->{'sequence'};
+		$sequence =~ tr/*/X/;
+		push @masked, { %$record, sequence => $sequence };
+	}
+	my $aligned = align_sequences(
+		\@masked,
+		{
+			%$options, data_type => 'peptide'
+		}
+	);
+	my @restored;
+	for my $i ( 0 .. $#$records ) {
+		my $sequence = _restore_protein_stops( $records->[$i]->{'sequence'}, $aligned->[$i]->{'sequence'} );
+		push @restored, { %{ $records->[$i] }, sequence => $sequence };
+	}
+	return validate_alignment( $records, \@restored );
+}
+
+sub _restore_protein_stops {
+	my ( $original, $aligned ) = @_;
+	my @original = split //x, $original;
+	my @aligned  = split //x, $aligned;
+	my $position = 0;
+	foreach my $residue (@aligned) {
+		next if $residue eq '-';
+		croak 'Protein alignment exceeds original sequence length'
+		  if $position >= @original;
+		$residue = '*' if $original[$position] eq '*';
+		$position++;
+	}
+	croak 'Protein alignment is shorter than original sequence'
+	  if $position != @original;
+	return join q(), @aligned;
+}
+
 sub _run_aligner {
 	my ( $dir, $options ) = @_;
 	my $mafft = $options->{'mafft_path'};
@@ -129,7 +181,14 @@ sub _run_aligner {
 	if ( defined $mafft && -x $mafft ) {
 		my $threads = $options->{'mafft_threads'} // 1;
 		croak 'Invalid MAFFT thread count' if $threads !~ /\A[1-9][0-9]*\z/x;
-		@command = ( $mafft, '--thread', $threads, '--quiet', '--preservecase', "$dir/input.fasta" );
+		@command = ( $mafft, '--thread', $threads, '--quiet', '--preservecase' );
+		my $data_type = $options->{'data_type'};
+		if ( defined $data_type ) {
+			croak 'Invalid alignment data type'
+			  if $data_type ne 'DNA' && $data_type ne 'peptide';
+			push @command, $data_type eq 'DNA' ? '--nuc' : '--amino';
+		}
+		push @command, "$dir/input.fasta";
 	} else {
 		@command = ( $options->{'muscle_path'}, '-in', "$dir/input.fasta", '-fastaout', "$dir/output.fasta", '-quiet' );
 	}
