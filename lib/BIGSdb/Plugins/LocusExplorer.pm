@@ -1114,8 +1114,8 @@ sub _print_translation_downloads {
 		},
 		{
 			filename => "${prefix}_proteins.fasta",
-			label    => 'Distinct protein sequences',
-			records  => $groups
+			label    => 'Distinct non-empty protein sequences',
+			records  => [ grep { length $_->{'sequence'} } @$groups ]
 		},
 		{
 			filename => "${prefix}_aligned.fasta",
@@ -1246,8 +1246,9 @@ sub _print_protein_alignment {
 		  . scalar(@$records)
 		  . q( distinct proteins. The complete alignment is available to download.</p>);
 	}
-	my $consensus = join q(), map { $_->{'consensus'} // 'X' } @$sites;
-	my $width     = $self->{'prefs'}->{'alignwidth'} // 100;
+	my $consensus = join q(),
+	  map { $_->{'gap_count'} == $_->{'sequence_count'} ? '-' : $_->{'consensus'} // 'X' } @$sites;
+	my $width = $self->{'prefs'}->{'alignwidth'} // 100;
 	$width = 100
 	  if !BIGSdb::Utils::is_int($width) || $width < 1;
 	my $length = length $consensus;
@@ -1256,7 +1257,7 @@ sub _print_protein_alignment {
 		my $end = $start + $width;
 		$end = $length if $end > $length;
 		my $segment = substr( $consensus, $start, $width );
-		printf "%-20s %s\n", 'Position', ( $start + 1 ) . "-$end";
+		printf "%-20s %s\n", 'Alignment position', ( $start + 1 ) . "-$end";
 		printf "%-20s %s\n", 'Consensus', $segment;
 		foreach my $i ( 0 .. $display_count - 1 ) {
 			my $record   = $records->[$i];
