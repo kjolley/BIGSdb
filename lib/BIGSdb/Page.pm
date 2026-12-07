@@ -27,6 +27,7 @@ use Log::Log4perl qw(get_logger);
 my $logger = get_logger('BIGSdb.Page');
 use List::MoreUtils qw(uniq none);
 use JSON;
+use Digest::SHA       qw(sha256_hex);
 use BIGSdb::Constants qw(:interface :limits :scheme_flags :login_requirements :design SEQ_METHODS);
 use autouse 'Data::Dumper' => qw(Dumper);
 
@@ -899,7 +900,7 @@ sub _get_meta_data {
 sub _get_stylesheets {
 	my ($self)  = @_;
 	my $system  = $self->{'system'};
-	my $version = '20261013';
+	my $version = '20261207';
 	my @filenames;
 	push @filenames, q(dropzone.css)                                          if $self->{'dropzone'};
 	push @filenames, q(billboard.min.css)                                     if $self->{'billboard'};
@@ -4306,5 +4307,55 @@ sub get_file_output {
 	}
 	$buffer .= q(</div>);
 	return $buffer;
+}
+
+sub get_analysis_owner {
+	my ($self) = @_;
+	if ( defined $self->{'username'} ) {
+		return {
+			type     => 'user',
+			username => $self->{'username'}
+		};
+	}
+	my $token = $self->{'new_analysis_session'} // $self->{'cgi'}->cookie( -name => 'bigsdb_analysis_session' );
+	return if !defined $token;
+	return if $token !~ /\A[0-9a-f]{64}\z/x;
+	return {
+		type   => 'session',
+		digest => sha256_hex($token)
+	};
+}
+
+sub create_analysis_session {
+	my ($self) = @_;
+	return if defined $self->{'username'};
+	return if $self->get_analysis_owner;
+	my $token = BIGSdb::Utils::secure_random_hex(32);
+	$self->{'new_analysis_session'} = $token;
+	push @{ $self->{'cookies'} },
+	  $self->{'cgi'}->cookie(
+		-name     => 'bigsdb_analysis_session',
+		-value    => $token,
+		-httponly => 1,
+		-secure   => $self->{'config'}->{'secure_cookies'} ? 1 : 0,
+		-samesite => 'Lax',
+		-path     => '/'
+	  );
+	return;
+}
+
+sub analysis_owner_matches {
+	my ( $self, $expected ) = @_;
+	return if ref $expected ne 'HASH';
+	my $owner = $self->get_analysis_owner;
+	return if !$owner;
+	return if ( $expected->{'type'} // q() ) ne $owner->{'type'};
+	if ( $owner->{'type'} eq 'user' ) {
+		return ( $expected->{'username'} // q() ) eq $owner->{'username'};
+	}
+	if ( $owner->{'type'} eq 'session' ) {
+		return ( $expected->{'digest'} // q() ) eq $owner->{'digest'};
+	}
+	return;
 }
 1;

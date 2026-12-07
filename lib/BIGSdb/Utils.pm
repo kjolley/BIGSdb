@@ -29,6 +29,8 @@ use Bio::SeqIO;
 use Bio::SeqFeature::Generic;
 use Excel::Writer::XLSX;
 use List::MoreUtils qw(uniq);
+use Math::Random::Secure;
+use Carp;
 use DateTime;
 use Unicode::Collate;
 use autouse 'Time::Local' => qw(timelocal);
@@ -251,6 +253,14 @@ sub get_random {
 	  . sprintf( '%05d',  int( rand(99999) ) );
 }
 
+sub secure_random_hex {
+	my ($bytes) = @_;
+	$bytes //= 32;
+	croak 'Invalid random byte count'
+	  if !is_int($bytes) || $bytes < 1 || $bytes > 1024;
+	return unpack 'H*', pack 'C*', map { int( Math::Random::Secure::rand(256) ) } 1 .. $bytes;
+}
+
 sub pad_length {
 	my ( $value, $length ) = @_;
 	my $new_value;
@@ -437,8 +447,8 @@ sub text2excel {
 	$header_format->set_bold;
 	my $cell_format = $workbook->add_format;
 	$cell_format->set_align('center');
-
 	my %field_formats;
+
 	if ( ref $options->{'field_options'} eq 'HASH' ) {
 		foreach my $field ( keys %{ $options->{'field_options'} } ) {
 			my $field_options = $options->{'field_options'}->{$field};
@@ -447,7 +457,6 @@ sub text2excel {
 			$field_formats{$field}->set_align( $field_options->{'align'} );
 		}
 	}
-
 	open( my $text_fh, '<:encoding(utf8)', $text_file )
 	  || BIGSdb::Exception::File::CannotOpen->throw("Cannot open $text_file for reading");
 	my ( $row, $col ) = ( 0, 0 );
@@ -455,7 +464,6 @@ sub text2excel {
 	my $first_line     = 1;
 	my %special_values = map { $_ => 1 } ('=');    #We may need to add to this later.
 	my $max_col        = 1;
-
 	while ( my $line = <$text_fh> ) {
 		$line =~ s/\r?\n$//x;                      #Remove terminal newline
 		$line =~ s/[\r\n]/ /gx;                    #Replace internal newlines with spaces.
@@ -1017,15 +1025,12 @@ sub get_future_date {
 	my ($months_to_add) = @_;
 	my $datestamp = BIGSdb::Utils::get_datestamp();
 	my ( $year, $month, $day ) = split( '-', $datestamp );
-
 	my $dt = DateTime->new(
 		year  => $year,
 		month => $month,
 		day   => $day,
 	);
-
 	$dt->add( months => $months_to_add );
-
 	return $dt->ymd;    # returns 'YYYY-MM-DD'
 }
 

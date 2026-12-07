@@ -1,5 +1,5 @@
 #Written by Keith Jolley
-#Copyright (c) 2010-2025, University of Oxford
+#Copyright (c) 2010-2026, University of Oxford
 #E-mail: keith.jolley@biology.ox.ac.uk
 #
 #This file is part of Bacterial Isolate Genome Sequence Database (BIGSdb).
@@ -175,6 +175,7 @@ sub delete_temp_files {
 sub requires_guid {    #Override in plugins for preference handling.
 	return 0;
 }
+sub requires_analysis_session { return }
 
 sub print_page_content {
 	my ($self)      = @_;
@@ -190,6 +191,11 @@ sub print_page_content {
 			}
 			$plugin->{'new_guid'} = $self->{'new_guid'}
 			  if $self->{'new_guid'};
+			if ( $plugin->requires_analysis_session && !$self->get_analysis_owner ) {
+				$self->create_analysis_session;
+			}
+			$plugin->{'new_analysis_session'} = $self->{'new_analysis_session'}
+			  if $self->{'new_analysis_session'};
 		}
 	}
 	$self->SUPER::print_page_content;

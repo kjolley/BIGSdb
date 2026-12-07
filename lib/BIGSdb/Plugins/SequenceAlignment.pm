@@ -29,7 +29,7 @@ use BIGSdb::SequenceAnalysis                    qw(get_site_stats);
 use Log::Log4perl                               qw(get_logger);
 use Try::Tiny;
 my $logger = get_logger('BIGSdb.Plugins.SequenceAlignment');
-use constant MAX_SEQUENCES => 2000;
+use constant MAX_SEQUENCES => 5000;
 use constant MAX_RESIDUES  => 10_000_000;
 
 sub get_attributes {

@@ -36,7 +36,7 @@ use Log::Log4perl     qw(get_logger);
 my $logger = get_logger('BIGSdb.Plugins');
 use Bio::SeqIO;
 use constant MAX_INSTANT_RUN => 100;
-use constant MAX_SEQUENCES   => 2000;
+use constant MAX_SEQUENCES   => 5000;
 use constant STYLESHEET      => 'https://pubmlst.org/css/bigsdb.min.css';
 
 sub get_attributes {
@@ -2094,5 +2094,14 @@ sub _get_alignment_digest {
 	};
 	my $json = JSON->new->canonical->utf8->encode($data);
 	return sha256_hex($json);
+}
+
+sub requires_analysis_session {
+	my ($self) = @_;
+	my $function = $self->{'cgi'}->param('function') // q();
+	return if $function eq 'analysisStatus';
+	return if $function eq 'analysisResults';
+	return if $function eq 'siteExplorer';
+	return 1;
 }
 1;
