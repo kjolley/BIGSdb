@@ -673,8 +673,7 @@ sub _get_overview_summary {
 			'Mean length', $self->_format_overview_value( $stats->{'mean_length'}, { decimal_places => 2 } ) . " $unit"
 		  ],
 		  [
-			'Median length',
-			$self->_format_overview_value( $stats->{'median_length'}, { decimal_places => 2 } ) . " $unit"
+			'Median length', "$stats->{'median_length'} $unit"
 		  ];
 	}
 	if ($dna) {
