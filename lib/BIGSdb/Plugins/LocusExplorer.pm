@@ -36,9 +36,10 @@ use Log::Log4perl     qw(get_logger);
 use Fcntl             qw(O_WRONLY O_CREAT O_EXCL);
 my $logger = get_logger('BIGSdb.Plugins');
 use Bio::SeqIO;
-use constant MAX_INSTANT_RUN => 100;
-use constant MAX_SEQUENCES   => 5000;
-use constant STYLESHEET      => 'https://pubmlst.org/css/bigsdb.min.css';
+use constant MAX_SEQUENCES              => 5000;
+use constant MAX_DISPLAY_PROTEIN_GROUPS => 100;
+use constant MAX_DISPLAY_ALIGNMENT_ROWS => 20;
+use constant STYLESHEET                 => 'https://pubmlst.org/css/bigsdb.min.css';
 
 sub get_attributes {
 	my ($self) = @_;
@@ -197,7 +198,7 @@ $(function () {
 	}
 
 	function load_results() {
-		$status.text('Loading alignment results...');
+		$status.text('Loading analysis results...');
 
 		request = $.ajax({
 			url: window.location.pathname,
@@ -212,7 +213,7 @@ $(function () {
 
 			$('table.tablesorter').tablesorter();
 		}).fail(function () {
-			show_error('Unable to retrieve the alignment results.', true);
+			show_error('Unable to retrieve the analysis results.', true);
 		});
 	}
 
@@ -245,7 +246,7 @@ $(function () {
 				break;
 
 			case 'running':
-				$status.text(data.stage || 'Aligning sequences...');
+				$status.text(data.stage || 'Processing sequences...');
 				schedule_poll();
 				break;
 
@@ -517,12 +518,12 @@ sub _get_available_analyses {
 	  || $self->{'config'}->{'mafft_path'};
 	my $can_align = !$length_varies || $aligner_available;
 	push @analyses, 'snp' if $can_align;
-	if (   $self->{'config'}->{'emboss_path'}
-		&& $locus_info->{'data_type'} eq 'DNA' )
-	{
-		push @analyses, 'codon';
+	if ( $locus_info->{'data_type'} eq 'DNA' ) {
+		push @analyses, 'codon'
+		  if $self->{'config'}->{'emboss_path'};
 		push @analyses, 'translate'
-		  if $locus_info->{'coding_sequence'} && $can_align;
+		  if $locus_info->{'coding_sequence'}
+		  && $self->{'config'}->{'jobs_db'};
 	}
 	return \@analyses;
 }
@@ -609,7 +610,7 @@ sub _dispatch_analysis {
 		return;
 	}
 	if ( $analysis eq 'translate' ) {
-		$self->_translate( $locus, $allele_ids );
+		$self->_translate($context);
 	}
 	return;
 }
@@ -805,14 +806,15 @@ sub _print_immediate_variation {
 }
 
 sub _start_alignment {
-	my ( $self, $context, $records ) = @_;
+	my ( $self, $context, $records, $options ) = @_;
+	$options //= {};
 	my $q     = $self->{'cgi'};
 	my $owner = $self->get_analysis_owner;
 	if ( !$owner ) {
 		$self->print_bad_status( { message => q(A browser session is required for this analysis.) } );
 		return;
 	}
-	my $digest = $self->_get_alignment_digest( $context, $records );
+	my $digest = $self->_get_alignment_digest( $context, $records, $options );
 	my $params = {
 		locus        => $context->{'locus'},
 		data_type    => $context->{'locus_info'}->{'data_type'},
@@ -821,6 +823,11 @@ sub _start_alignment {
 	};
 	$params->{'owner_digest'} = $owner->{'digest'}
 	  if $owner->{'type'} eq 'session';
+	if ( ( $options->{'operation'} // 'align' ) eq 'translate' ) {
+		$params->{'operation'}         = 'translate';
+		$params->{'orf'}               = $options->{'orf'}               // 1;
+		$params->{'translation_table'} = $options->{'translation_table'} // 11;
+	}
 	my $set_id = $self->get_set_id;
 	$params->{'set_id'} = $set_id if defined $set_id;
 	my $submission = {
@@ -957,6 +964,10 @@ sub _analysis_results {
 
 sub _print_completed_alignment {
 	my ( $self, $job_id, $task ) = @_;
+	my $operation = $task->{'params'}->{'operation'} // 'align';
+	return $self->_print_completed_translation( $job_id, $task )
+	  if $operation eq 'translate';
+	return if $operation ne 'align';
 	my $manager = $self->{'jobManager'};
 	my $records = $manager->get_job_data( $job_id, 'alignment' );
 	my $sites   = $manager->get_job_data( $job_id, 'site_stats' );
@@ -1035,6 +1046,246 @@ sub _print_variation_results {
 	( $buffer, undef ) = $self->get_freq_table( $freqs, $locus_info );
 	say $buffer if $buffer;
 	return;
+}
+
+sub _print_translation_summary {
+	my ( $self, $locus, $resources ) = @_;
+	my $summary       = $resources->{'summary'};
+	my $metadata      = $resources->{'metadata'};
+	my $cleaned       = $self->clean_locus($locus);
+	my $allele_count  = $summary->{'allele_count'};
+	my $protein_count = $summary->{'aligned_protein_count'};
+	my $alleles_per_protein =
+	  $protein_count
+	  ? BIGSdb::Utils::decimal_place( $summary->{'translated_allele_count'} / $protein_count, 2 )
+	  : '-';
+	my $length_range = '-';
+
+	if ( defined $summary->{'min_length'} ) {
+		$length_range =
+		  $summary->{'min_length'} == $summary->{'max_length'}
+		  ? "$summary->{'min_length'} aa"
+		  : "$summary->{'min_length'}-$summary->{'max_length'} aa";
+	}
+	my $mean_length =
+	  defined $summary->{'mean_length'}
+	  ? BIGSdb::Utils::decimal_place( $summary->{'mean_length'}, 2 )
+	  : '-';
+	say q(<div class="box" id="translation_summary">);
+	say qq(<h3>$cleaned</h3>);
+	say qq(<p>ORF: $metadata->{'orf'}; ) . qq(genetic code: $metadata->{'translation_table'}.</p>);
+	my @rows = (
+		[ 'Allele definitions',              $allele_count ],
+		[ 'Distinct non-empty proteins',     $protein_count ],
+		[ 'Mean alleles per protein',        $alleles_per_protein ],
+		[ 'Protein length range',            $length_range ],
+		[ 'Mean protein length (aa)',        $mean_length ],
+		[ 'Non-empty translations',          $summary->{'translated_allele_count'} ],
+		[ 'Empty translations',              $summary->{'empty_translation_count'} ],
+		[ 'Alleles with internal stops',     $summary->{'alleles_with_internal_stops'} ],
+		[ 'Alleles with terminal stops',     $summary->{'alleles_with_terminal_stop'} ],
+		[ 'Alleles with ambiguous residues', $summary->{'alleles_with_ambiguity'} ],
+		[ 'Alleles with incomplete codons',  $summary->{'alleles_with_incomplete_codon'} ]
+	);
+	say q(<table class="resultstable">);
+	say q(<thead><tr><th>Statistic</th><th>Value</th></tr></thead><tbody>);
+	my $td = 1;
+
+	foreach my $row (@rows) {
+		say qq(<tr class="td$td"><td>$row->[0]</td><td>$row->[1]</td></tr>);
+		$td = $td == 1 ? 2 : 1;
+	}
+	say q(</tbody></table>);
+	say q(<p class="comment">Protein representation is calculated from allele definitions, )
+	  . q(not isolate frequencies. Translation quality categories may overlap.</p>);
+	say q(</div>);
+	return;
+}
+
+sub _print_translation_downloads {
+	my ( $self, $resources ) = @_;
+	my $prefix      = BIGSdb::Utils::get_random();
+	my $groups      = $resources->{'protein_groups'};
+	my @fasta_files = (
+		{
+			filename => "${prefix}_translated.fasta",
+			label    => 'Translated allele sequences',
+			records  => $self->_get_translated_allele_records($groups)
+		},
+		{
+			filename => "${prefix}_proteins.fasta",
+			label    => 'Distinct protein sequences',
+			records  => $groups
+		},
+		{
+			filename => "${prefix}_aligned.fasta",
+			label    => 'Aligned protein sequences',
+			records  => $resources->{'alignment'}
+		}
+	);
+	my @text_files = (
+		{
+			filename => "${prefix}_membership.txt",
+			label    => 'Protein group membership',
+			rows     => $self->_get_protein_membership_rows($groups)
+		},
+		{
+			filename => "${prefix}_translation_stats.txt",
+			label    => 'Per-allele translation statistics',
+			rows     => $self->_get_translation_stats_rows( $resources->{'translation_stats'} )
+		},
+		{
+			filename => "${prefix}_summary.txt",
+			label    => 'Translation summary',
+			rows     => $self->_get_translation_summary_rows($resources)
+		}
+	);
+	my @buffer;
+	foreach my $file (@fasta_files) {
+		next if !@{ $file->{'records'} };
+		next
+		  if !$self->_write_translation_fasta( $file->{'filename'}, $file->{'records'} );
+		push @buffer,
+		  $self->get_file_output(
+			{
+				filename    => $file->{'filename'},
+				description => $file->{'label'}
+			}
+		  );
+	}
+	foreach my $file (@text_files) {
+		next
+		  if !$self->_write_overview_file( $file->{'filename'}, $file->{'rows'} );
+		push @buffer,
+		  $self->get_file_output(
+			{
+				filename    => $file->{'filename'},
+				description => $file->{'label'}
+			}
+		  );
+	}
+	return if !@buffer;
+	say q(<div class="box" id="resultsfooter">);
+	say q(<h3>Downloads</h3>);
+	say q(<div class="grid scrollable">);
+	say $_ foreach @buffer;
+	say q(</div><div style="clear:both"></div></div>);
+	return;
+}
+
+sub _print_completed_translation {
+	my ( $self, $job_id, $task ) = @_;
+	my $resources = $self->_get_translation_resources($job_id);
+	return if !$resources;
+	my $locus = $task->{'params'}->{'locus'};
+	$self->_print_translation_summary( $locus, $resources );
+	$self->_print_protein_groups($resources);
+	$self->_print_protein_alignment($resources);
+	$self->_print_translation_downloads($resources);
+	return 1;
+}
+
+sub _print_protein_groups {
+	my ( $self, $resources ) = @_;
+	my $groups = $resources->{'protein_groups'};
+	my $total  = $resources->{'summary'}->{'allele_count'};
+	return if !@$groups;
+	say q(<div class="box" id="protein_groups">);
+	say q(<h3>Protein groups</h3>);
+	say q(<p>Identical translated sequences are grouped together. )
+	  . q(Group identifiers are specific to this analysis.</p>);
+	my $display_count = @$groups;
+	$display_count = MAX_DISPLAY_PROTEIN_GROUPS
+	  if $display_count > MAX_DISPLAY_PROTEIN_GROUPS;
+
+	if ( $display_count < @$groups ) {
+		say qq(<p>Showing the $display_count most highly represented groups. )
+		  . q(Download the complete group membership below.</p>);
+	}
+	say q(<div class="scrollable">);
+	say q(<table class="resultstable tablesorter">);
+	say q(<thead><tr><th>Protein group</th><th>Alleles</th>)
+	  . q(<th>Percentage</th><th>Length (aa)</th><th>Allele IDs</th></tr></thead><tbody>);
+	my $td = 1;
+	foreach my $i ( 0 .. $display_count - 1 ) {
+		my $group      = $groups->[$i];
+		my $length     = length $group->{'sequence'};
+		my $weight     = $group->{'weight'};
+		my $percentage = BIGSdb::Utils::decimal_place( 100 * $weight / $total, 2 );
+		my @allele_ids = @{ $group->{'allele_ids'} };
+		my $truncated  = @allele_ids > 10;
+		splice @allele_ids, 10 if $truncated;
+		my $alleles = join ', ', @allele_ids;
+		$alleles .= ', ...' if $truncated;
+		$alleles = CGI::escapeHTML($alleles);
+		say qq(<tr class="td$td"><td>$group->{'id'}</td>)
+		  . qq(<td>$weight</td><td>$percentage</td><td>$length</td>)
+		  . qq(<td>$alleles</td></tr>);
+		$td = $td == 1 ? 2 : 1;
+	}
+	say q(</tbody></table></div></div>);
+	return;
+}
+
+sub _print_protein_alignment {
+	my ( $self, $resources ) = @_;
+	my $records = $resources->{'alignment'};
+	my $sites   = $resources->{'site_stats'};
+	say q(<div class="box" id="protein_alignment">);
+	say q(<h3>Protein alignment</h3>);
+	if ( !@$records ) {
+		say q(<p>No non-empty translated sequences are available for alignment.</p>);
+		say q(</div>);
+		return;
+	}
+	my $display_count = @$records;
+	$display_count = MAX_DISPLAY_ALIGNMENT_ROWS
+	  if $display_count > MAX_DISPLAY_ALIGNMENT_ROWS;
+	if ( $display_count < @$records ) {
+		say qq(<p>Showing $display_count of )
+		  . scalar(@$records)
+		  . q( distinct proteins. The complete alignment is available to download.</p>);
+	}
+	my $consensus = join q(), map { $_->{'consensus'} // 'X' } @$sites;
+	my $width     = $self->{'prefs'}->{'alignwidth'} // 100;
+	$width = 100
+	  if !BIGSdb::Utils::is_int($width) || $width < 1;
+	my $length = length $consensus;
+	say q(<div class="scrollable"><pre>);
+	for ( my $start = 0 ; $start < $length ; $start += $width ) {
+		my $end = $start + $width;
+		$end = $length if $end > $length;
+		my $segment = substr( $consensus, $start, $width );
+		printf "%-20s %s\n", 'Position', ( $start + 1 ) . "-$end";
+		printf "%-20s %s\n", 'Consensus', $segment;
+		foreach my $i ( 0 .. $display_count - 1 ) {
+			my $record   = $records->[$i];
+			my $label    = "$record->{'id'} ($record->{'weight'})";
+			my $sequence = substr( $record->{'sequence'}, $start, $width );
+			printf "%-20s %s\n", $label, $self->_get_highlighted_protein_segment( $sequence, $segment );
+		}
+		say q();
+	}
+	say q(</pre></div>);
+	say q(<p class="comment">Numbers in parentheses indicate the number of allele definitions )
+	  . q(encoding each protein. Differences from the allele-weighted consensus are highlighted.</p>);
+	say q(</div>);
+	return;
+}
+
+sub _get_highlighted_protein_segment {
+	my ( $self, $sequence, $consensus ) = @_;
+	my $buffer = q();
+	for my $i ( 0 .. length($sequence) - 1 ) {
+		my $residue = uc substr( $sequence, $i, 1 );
+		my $major   = substr( $consensus, $i, 1 );
+		if ( $residue eq $major ) {
+			$buffer .= $residue;
+		} else {
+			$buffer .= qq(<strong class="protein_difference">$residue</strong>);
+		}
+	}
+	return $buffer;
 }
 
 sub _get_gc_histogram {
@@ -1332,6 +1583,25 @@ sub _write_overview_file {
 	return 1;
 }
 
+sub _write_translation_fasta {
+	my ( $self, $filename, $records ) = @_;
+	my $path = "$self->{'config'}->{'tmp_dir'}/$filename";
+	if ( !open( my $fh, '>:encoding(UTF-8)', $path ) ) {
+		$logger->error("Cannot open $path for writing: $!");
+		return;
+	} else {
+		foreach my $record (@$records) {
+			say $fh ">$record->{'id'}";
+			say $fh $record->{'sequence'};
+		}
+		if ( !close $fh ) {
+			$logger->error("Cannot close $path: $!");
+			return;
+		}
+	}
+	return 1;
+}
+
 sub _print_interface {
 	my ( $self, $context ) = @_;
 	my $q         = $self->{'cgi'};
@@ -1489,7 +1759,7 @@ sub _snp {
 	if ( @$records > $max_sequences ) {
 		$self->print_bad_status(
 			{
-				message => qq(This analysis requires sequence alignment and is limited to )
+				message => q(This analysis requires sequence alignment and is limited to )
 				  . qq($max_sequences sequences. Please select fewer alleles.)
 			}
 		);
@@ -1514,30 +1784,6 @@ sub _does_seq_length_vary {
 		{ fetch => 'col_arrayref' }
 	);
 	return 1 if @$lengths > 1;
-	return;
-}
-
-sub _submit_job {
-	my ( $self, $locus, $allele_ids ) = @_;
-	my $q      = $self->{'cgi'};
-	my $params = $q->Vars;
-	delete $params->{$_} foreach qw(allele_id allele_paste_list query_file list_file apply_selection);
-	$params->{'locus'}      = $locus;
-	$params->{'allele_ids'} = join '||', @$allele_ids;
-	$params->{'alignwidth'} = $self->{'prefs'}->{'alignwidth'};
-	my $user_info =
-	  $self->{'datastore'}->get_user_info_from_username( $self->{'username'} );
-	my $job_id = $self->{'jobManager'}->add_job(
-		{
-			dbase_config => $self->{'instance'},
-			ip_address   => $q->remote_host,
-			module       => 'LocusExplorer',
-			parameters   => $params,
-			username     => $self->{'username'},
-			email        => $user_info->{'email'}
-		}
-	);
-	say $self->get_job_redirect($job_id);
 	return;
 }
 
@@ -1634,6 +1880,108 @@ sub get_snp_schematic {
 	$buffer .= $pagebuffer;
 	$buffer .= q(</div></div></div>);
 	return ( $buffer, $freqs );
+}
+
+sub _get_translation_resources {
+	my ( $self, $job_id ) = @_;
+	my $manager = $self->{'jobManager'};
+	my %resources;
+	foreach my $key (
+		qw(translation_stats protein_groups alignment
+		site_stats unique_site_stats summary metadata)
+	  )
+	{
+		$resources{$key} = $manager->get_job_data( $job_id, $key );
+		return if !defined $resources{$key};
+	}
+	foreach my $key (
+		qw(translation_stats protein_groups alignment
+		site_stats unique_site_stats)
+	  )
+	{
+		return if ref $resources{$key} ne 'ARRAY';
+	}
+	return if ref $resources{'summary'} ne 'HASH';
+	return if ref $resources{'metadata'} ne 'HASH';
+	return if ( $resources{'metadata'}->{'operation'} // q() ) ne 'translate';
+	return \%resources;
+}
+
+sub _get_translated_allele_records {
+	my ( $self, $groups ) = @_;
+	my @records;
+	foreach my $group (@$groups) {
+		foreach my $allele_id ( @{ $group->{'allele_ids'} } ) {
+			push @records,
+			  {
+				id       => $allele_id,
+				sequence => $group->{'sequence'}
+			  };
+		}
+	}
+	return \@records;
+}
+
+sub _get_protein_membership_rows {
+	my ( $self, $groups ) = @_;
+	my @rows = ( [ 'Protein group', 'Allele ID', 'Protein length' ] );
+	foreach my $group (@$groups) {
+		my $length = length $group->{'sequence'};
+		foreach my $allele_id ( @{ $group->{'allele_ids'} } ) {
+			push @rows, [ $group->{'id'}, $allele_id, $length ];
+		}
+	}
+	return \@rows;
+}
+
+sub _get_translation_stats_rows {
+	my ( $self, $stats ) = @_;
+	my @fields = qw(
+	  id nucleotide_length coding_length protein_length
+	  orf translation_table terminal_stop internal_stops
+	  ambiguous_count incomplete_codon
+	);
+	my @rows = (
+		[
+			'Allele ID',
+			'Nucleotide length',
+			'Coding length',
+			'Protein length',
+			'ORF',
+			'Genetic code',
+			'Terminal stop',
+			'Internal stops',
+			'Ambiguous residues',
+			'Incomplete codon length'
+		]
+	);
+	foreach my $record (@$stats) {
+		push @rows, [ map { $record->{$_} } @fields ];
+	}
+	return \@rows;
+}
+
+sub _get_translation_summary_rows {
+	my ( $self, $resources ) = @_;
+	my $summary  = $resources->{'summary'};
+	my $metadata = $resources->{'metadata'};
+	my @rows     = (
+		[ 'Statistic',    'Value' ],
+		[ 'ORF',          $metadata->{'orf'} ],
+		[ 'Genetic code', $metadata->{'translation_table'} ]
+	);
+	foreach my $key (
+		qw(allele_count translated_allele_count
+		empty_translation_count alleles_with_internal_stops
+		alleles_with_terminal_stop alleles_with_ambiguity
+		alleles_with_incomplete_codon protein_group_count
+		aligned_protein_count min_length max_length
+		mean_length median_length)
+	  )
+	{
+		push @rows, [ $key, $summary->{$key} ];
+	}
+	return \@rows;
 }
 
 sub _get_site_explorer_records {
@@ -1868,52 +2216,35 @@ sub _codon {
 }
 
 sub _translate {
-	my ( $self, $locus, $allele_ids ) = @_;
-	my $q = $self->{'cgi'};
-	say q(<h2>Translate - aligned protein sequences</h2>);
-	if ( !$self->{'config'}->{'emboss_path'} ) {
-		$self->print_bad_status( { message => q(EMBOSS is not installed - function unavailable.), navbar => 1 } );
+	my ( $self, $context ) = @_;
+	say q(<h2>Translation and protein analysis</h2>);
+	my $records = $self->_get_alignment_records($context);
+	if ( !@$records ) {
+		$self->print_bad_status( { message => q(No sequences available for translation.) } );
 		return;
 	}
-	my $locus_info    = $self->{'datastore'}->get_locus_info($locus);
-	my $max_sequences = MAX_SEQUENCES;
-	my $allele_count  = @$allele_ids;
-	my $length_varies = $self->_does_seq_length_vary( $locus, $allele_ids );
-	if ( $allele_count <= MAX_INSTANT_RUN || !$length_varies ) {
-		local $| = 1;
-		say q(<div class="hideonload"><p>Please wait - aligning (do not refresh) ...</p>)
-		  . q(<p><span class="wait_icon fas fa-sync-alt fa-spin fa-4x"></span></p></div>);
-		if ( $ENV{'MOD_PERL'} ) {
-			eval { $self->{'mod_perl_request'}->rflush };
-			return if $self->{'mod_perl_request'}->connection->aborted;
-		}
-		my $orf = $locus_info->{'orf'} // 1;
-		say q(<div class="box" id="resultspanel"><div class="scrollable">);
-		my $cleaned = $self->clean_locus($locus);
-		say qq(<h3>$cleaned</h3>);
-		say qq(<p>ORF used: $orf</p>);
-		my $plural = $allele_count != 1 ? 's' : '';
-		say q(<p>The width of the alignment can be varied by going to the options page.</p>) if $allele_count > 1;
-		say qq(<p>$allele_count allele$plural included in analysis.</p>);
-		my $final_file = $self->_run_translate( $locus, $allele_ids );
-		say q(<pre>);
-		$self->print_file($final_file);
-		say q(</pre></div></div>);
-		unlink $final_file;
-	} elsif ( $length_varies && @$allele_ids > MAX_SEQUENCES ) {
+	my $max_sequences = $self->{'config'}->{'sequence_alignment_max_sequences'} // MAX_SEQUENCES;
+	if ( @$records > $max_sequences ) {
 		$self->print_bad_status(
 			{
-				message => q(This locus is variable length and will therefore )
-				  . qq(require real-time alignment. Consequently this function is limited to $max_sequences )
-				  . qq(sequences or fewer - you have selected $allele_count.),
-				navbar   => 1,
-				back_url =>
-				  qq($self->{'system'}->{'script_name'}?db=$self->{'instance'}&amp;page=plugin&amp;name=LocusExplorer)
+				message => qq(This analysis is limited to $max_sequences allele definitions. )
+				  . q(Please select fewer alleles.)
 			}
 		);
-	} else {
-		$self->_submit_job( $locus, $allele_ids );
+		return;
 	}
+	if ( !$self->{'config'}->{'jobs_db'} ) {
+		$self->print_bad_status( { message => q(The offline sequence analysis service is not available.) } );
+		return;
+	}
+	$self->_start_alignment(
+		$context, $records,
+		{
+			operation         => 'translate',
+			orf               => $context->{'locus_info'}->{'orf'}  // 1,
+			translation_table => $self->{'system'}->{'codon_table'} // 11
+		}
+	);
 	return;
 }
 
@@ -2065,7 +2396,8 @@ sub _get_alignment_records {
 }
 
 sub _get_alignment_digest {
-	my ( $self, $context, $records ) = @_;
+	my ( $self, $context, $records, $options ) = @_;
+	$options //= {};
 	my $data = {
 		instance  => $self->{'instance'},
 		locus     => $context->{'locus'},
@@ -2073,6 +2405,12 @@ sub _get_alignment_digest {
 		records   => $records,
 		version   => 1
 	};
+	if ( ( $options->{'operation'} // 'align' ) eq 'translate' ) {
+		$data->{'operation'}           = 'translate';
+		$data->{'orf'}                 = $options->{'orf'}               // 1;
+		$data->{'translation_table'}   = $options->{'translation_table'} // 11;
+		$data->{'translation_version'} = 1;
+	}
 	my $json = JSON->new->canonical->utf8->encode($data);
 	return sha256_hex($json);
 }
@@ -2158,6 +2496,7 @@ sub _get_alignment_resource {
 		my $task   = $self->_get_authorised_alignment_job($job_id);
 		return if !$task;
 		return if $task->{'job'}->{'status'} ne 'finished';
+		return if ( $task->{'params'}->{'operation'} // 'align' ) ne 'align';
 		return if $task->{'params'}->{'locus'} ne $locus;
 		my $records = $self->{'jobManager'}->get_job_data( $job_id, 'alignment' );
 		return if ref $records ne 'ARRAY';

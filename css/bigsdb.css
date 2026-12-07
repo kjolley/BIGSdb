@@ -1835,6 +1835,10 @@ span.highlightvalue {
 	color: var(--nuc-C);
 }
 
+.protein_difference {
+    text-decoration: underline;
+}
+
 /*Using Courier here because IBM Mono doesn't size &nbsp; correctly!*/
 div.seqmap {
 	font-family: 'Courier New', Courier, monospace

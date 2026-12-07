@@ -252,5 +252,76 @@ subtest 'Legacy alignment ownership' => sub {
 	delete $plugin->{'jobManager'}->{'params'}->{'BIGSdb_12345'}->{'owner_type'};
 	ok( !$plugin->_get_authorised_alignment_job('BIGSdb_12345'), 'Legacy ownership metadata rejected' );
 };
+subtest 'Protein analysis fingerprint' => sub {
+	my $plugin  = make_plugin();
+	my $context = {
+		locus      => 'test_locus',
+		locus_info => { data_type => 'DNA' }
+	};
+	my $records    = [ { id => '1', sequence => 'ATGAAA' }, { id => '2', sequence => 'ATGAAG' } ];
+	my $dna_digest = $plugin->_get_alignment_digest( $context, $records );
+	my $options    = {
+		operation         => 'translate',
+		orf               => 1,
+		translation_table => 11
+	};
+	my $protein_digest = $plugin->_get_alignment_digest( $context, $records, $options );
+	isnt( $protein_digest, $dna_digest, 'Protein and nucleotide fingerprints differ' );
+	is( $plugin->_get_alignment_digest( $context, $records, $options ),
+		$protein_digest, 'Protein fingerprint deterministic' );
+	$options->{'translation_table'} = 4;
+	isnt( $plugin->_get_alignment_digest( $context, $records, $options ),
+		$protein_digest, 'Genetic code changes fingerprint' );
+	$options->{'translation_table'} = 11;
+	$options->{'orf'}               = 2;
+	isnt( $plugin->_get_alignment_digest( $context, $records, $options ),
+		$protein_digest, 'Reading frame changes fingerprint' );
+};
+subtest 'Nucleotide fingerprint compatibility' => sub {
+	my $plugin  = make_plugin();
+	my $context = {
+		locus      => 'test_locus',
+		locus_info => { data_type => 'DNA' }
+	};
+	my $records = [ { id => '1', sequence => 'ACGT' } ];
+	is(
+		$plugin->_get_alignment_digest( $context, $records ),
+		$plugin->_get_alignment_digest( $context, $records, { operation => 'align' } ),
+		'Explicit alignment operation does not change nucleotide digest'
+	);
+};
+subtest 'Reconstruct translated allele records' => sub {
+	my $plugin = make_plugin();
+	my $groups = [
+		{
+			id         => 'protein_1',
+			sequence   => 'MKA',
+			weight     => 2,
+			allele_ids => [ '1', '3' ]
+		},
+		{
+			id         => 'protein_2',
+			sequence   => 'MKV',
+			weight     => 1,
+			allele_ids => ['2']
+		},
+		{
+			id         => 'protein_3',
+			sequence   => q(),
+			weight     => 1,
+			allele_ids => ['4']
+		}
+	];
+	is_deeply(
+		$plugin->_get_translated_allele_records($groups),
+		[
+			{ id => '1', sequence => 'MKA' },
+			{ id => '3', sequence => 'MKA' },
+			{ id => '2', sequence => 'MKV' },
+			{ id => '4', sequence => q() }
+		],
+		'All allele translations reconstructed'
+	);
+};
 ## use critic
 done_testing;
