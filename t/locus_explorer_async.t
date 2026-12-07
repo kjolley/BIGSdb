@@ -49,9 +49,9 @@ Log::Log4perl->easy_init($OFF);
 	package MockAsyncLocusExplorer;
 	use parent qw(BIGSdb::Plugins::LocusExplorer);
 
-	sub get_guid {
+	sub get_analysis_owner {
 		my ($self) = @_;
-		return $self->{'guid'};
+		return $self->{'analysis_owner'};
 	}
 
 	sub get_set_id {
@@ -86,16 +86,19 @@ sub make_plugin {
 		params => {
 			$job_id => {
 				locus        => 'test_locus',
-				owner_guid   => 'test_guid',
+				owner_type   => 'user',
 				input_digest => 'test_digest'
 			}
 		}
 	  },
 	  'MockAsyncJobManager';
 	return bless {
-		instance   => 'test_db',
-		username   => 'test_user',
-		guid       => 'test_guid',
+		instance       => 'test_db',
+		username       => 'test_user',
+		analysis_owner => {
+			type     => 'user',
+			username => 'test_user'
+		},
 		jobManager => $manager,
 		datastore  => bless( {}, 'MockAsyncDatastore' ),
 		cgi        => CGI->new( {} )
@@ -150,7 +153,10 @@ subtest 'Do not reuse different sequence snapshot' => sub {
 };
 subtest 'Do not reuse unauthorised alignment' => sub {
 	my $plugin = make_reusable_plugin('finished');
-	$plugin->{'guid'} = 'different_guid';
+	$plugin->{'analysis_owner'} = {
+		type     => 'user',
+		username => 'other_user'
+	};
 	my $submission = { parameters => { input_digest => 'test_digest' } };
 	ok( !$plugin->_reuse_alignment( $submission, 2 ), 'Unauthorised alignment rejected' );
 };
@@ -185,10 +191,13 @@ subtest 'Cross-user access' => sub {
 	$plugin->{'username'} = 'other_user';
 	ok( !$plugin->_get_authorised_alignment_job('BIGSdb_12345'), 'Cross-user access rejected' );
 };
-subtest 'Different browser GUID' => sub {
+subtest 'Different analysis owner' => sub {
 	my $plugin = make_plugin();
-	$plugin->{'guid'} = 'other_guid';
-	ok( !$plugin->_get_authorised_alignment_job('BIGSdb_12345'), 'Different GUID rejected' );
+	$plugin->{'analysis_owner'} = {
+		type     => 'user',
+		username => 'other_user'
+	};
+	ok( !$plugin->_get_authorised_alignment_job('BIGSdb_12345'), 'Different analysis owner rejected' );
 };
 subtest 'Inaccessible locus' => sub {
 	my $plugin = make_plugin();
@@ -219,6 +228,29 @@ subtest 'Alignment input digest' => sub {
 	is( $plugin->_get_alignment_digest( $context, $records ), $digest, 'Deterministic digest' );
 	$records->[1]->{'sequence'} = 'ACT';
 	isnt( $plugin->_get_alignment_digest( $context, $records ), $digest, 'Sequence modification changes digest' );
+};
+subtest 'Anonymous alignment ownership' => sub {
+	my $plugin  = make_plugin();
+	my $job_id  = 'BIGSdb_12345';
+	my $manager = $plugin->{'jobManager'};
+	delete $plugin->{'username'};
+	delete $manager->{'jobs'}->{$job_id}->{'username'};
+	$manager->{'params'}->{$job_id}->{'owner_type'}   = 'session';
+	$manager->{'params'}->{$job_id}->{'owner_digest'} = 'a' x 64;
+	$plugin->{'analysis_owner'}                       = {
+		type   => 'session',
+		digest => 'a' x 64
+	};
+	ok( $plugin->_get_authorised_alignment_job($job_id), 'Matching anonymous session authorised' );
+	$plugin->{'analysis_owner'}->{'digest'} = 'b' x 64;
+	ok( !$plugin->_get_authorised_alignment_job($job_id), 'Different anonymous session rejected' );
+	delete $plugin->{'analysis_owner'};
+	ok( !$plugin->_get_authorised_alignment_job($job_id), 'Missing session rejected' );
+};
+subtest 'Legacy alignment ownership' => sub {
+	my $plugin = make_plugin();
+	delete $plugin->{'jobManager'}->{'params'}->{'BIGSdb_12345'}->{'owner_type'};
+	ok( !$plugin->_get_authorised_alignment_job('BIGSdb_12345'), 'Legacy ownership metadata rejected' );
 };
 ## use critic
 done_testing;
