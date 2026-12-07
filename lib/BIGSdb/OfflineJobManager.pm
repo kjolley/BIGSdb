@@ -115,8 +115,7 @@ sub find_reusable_jobs {
 
 sub job_data_exists {
 	my ( $self, $job_id, $key ) = @_;
-	return $self->_run_query( 'SELECT EXISTS(SELECT * FROM job_data WHERE (job_id,key)=(?,?))', [ $job_id, $key ] )
-	  ;
+	return $self->_run_query( 'SELECT EXISTS(SELECT * FROM job_data WHERE (job_id,key)=(?,?))', [ $job_id, $key ] );
 }
 
 sub add_job {
@@ -214,7 +213,7 @@ sub add_job {
 			my $sql = $self->{'db'}->prepare('INSERT INTO loci (job_id,locus) VALUES (?,?)');
 			$sql->execute( $id, $_ ) foreach @{ $params->{'loci'} };
 		}
-		if ( ref $params->{'data'} eq 'HASH' ) {
+		if ( ref $params->{'data'} eq 'HASH' && $status !~ /\Arejected/x ) {
 			foreach my $key ( sort keys %{ $params->{'data'} } ) {
 				$self->_store_job_data( $id, $key, $params->{'data'}->{$key} );
 			}
