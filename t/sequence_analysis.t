@@ -2,7 +2,8 @@
 use strict;
 use warnings;
 use Test::More;
-use BIGSdb::SequenceAnalysis qw(get_sequence_stats get_site_stats get_consensus get_length_histogram);
+use BIGSdb::SequenceAnalysis
+  qw(get_sequence_stats get_site_stats get_consensus get_length_histogram get_alignment_summary);
 my $rows = [ { sequence => 'ACG-' }, { sequence => 'ATGN' }, { sequence => 'ATGA', weight => 2 } ];
 my $s    = get_site_stats($rows);
 is scalar @$s,              4,   'alignment length';
@@ -140,5 +141,107 @@ subtest 'Empty extended statistics' => sub {
 	ok( !defined $stats->{'median_length'},        'Undefined median length' );
 	ok( !defined $stats->{'median_gc_proportion'}, 'Undefined median GC' );
 	is_deeply( $stats->{'sequence_stats'}, [], 'Empty individual statistics' );
+};
+subtest 'Alignment summary with mixed nucleotide variation' => sub {
+	my $records =
+	  [ { sequence => 'AAGC-N' }, { sequence => 'AG-C-N' }, { sequence => 'AANC-N' }, { sequence => 'AAGC-N' } ];
+	my $sites   = get_site_stats( $records, { data_type => 'DNA' } );
+	$summary = get_alignment_summary( $sites, { data_type => 'DNA' } );
+	is( $summary->{'alignment_length'},             6, 'Six alignment positions' );
+	is( $summary->{'sequence_count'},               4, 'Four allele definitions' );
+	is( $summary->{'substitution_polymorphic'},     1, 'One substitution-polymorphic position' );
+	is( $summary->{'fully_conserved'},              2, 'Two fully conserved positions' );
+	is( $summary->{'positions_with_gaps'},          2, 'Two positions with gaps' );
+	is( $summary->{'positions_with_gap_variation'}, 1, 'One position with gap variation' );
+	is( $summary->{'positions_with_ambiguity'},     2, 'Two positions with ambiguity' );
+	is( $summary->{'positions_without_valid_data'}, 2, 'Two positions without valid residues' );
+	is( $summary->{'positions_with_variation'},     2, 'Two positions with legacy character variation' );
+	is( $summary->{'positions_with_stops'},         0, 'No protein stops' );
+	is( $summary->{'entropy_site_count'},           4, 'Four entropy observations' );
+	is( $summary->{'conservation_site_count'},      4, 'Four conservation observations' );
+	is( $summary->{'diversity_site_count'},         4, 'Four diversity observations' );
+	is( $summary->{'coverage_site_count'},          6, 'Six coverage observations' );
+	cmp_ok( abs( $summary->{'mean_conservation'} - 0.9375 ),
+		'<', 1e-10, 'Mean conservation excludes missing positions' );
+	cmp_ok( abs( $summary->{'mean_diversity'} - 0.125 ),  '<', 1e-10, 'Correct mean pairwise diversity' );
+	cmp_ok( abs( $summary->{'mean_coverage'} - 3.5 / 6 ), '<', 1e-10, 'Correct mean coverage' );
+};
+subtest 'Fully conserved alignment summary' => sub {
+	my $sites   = get_site_stats( [ { sequence => 'ACGT' }, { sequence => 'ACGT' } ] );
+	$summary = get_alignment_summary($sites);
+	is( $summary->{'alignment_length'},         4, 'Four positions' );
+	is( $summary->{'fully_conserved'},          4, 'All positions conserved' );
+	is( $summary->{'substitution_polymorphic'}, 0, 'No substitutions' );
+	is( $summary->{'positions_with_variation'}, 0, 'No character variation' );
+	is( $summary->{'mean_entropy'},             0, 'Zero entropy' );
+	is( $summary->{'mean_diversity'},           0, 'Zero diversity' );
+	is( $summary->{'mean_conservation'},        1, 'Complete conservation' );
+	is( $summary->{'mean_coverage'},            1, 'Complete coverage' );
+};
+subtest 'Ambiguous residues are not substitutions' => sub {
+	my $sites   = get_site_stats( [ { sequence => 'AN' }, { sequence => 'NN' } ] );
+	$summary = get_alignment_summary($sites);
+	is( $summary->{'substitution_polymorphic'},     0, 'No substitutions' );
+	is( $summary->{'fully_conserved'},              0, 'No fully conserved positions' );
+	is( $summary->{'positions_with_ambiguity'},     2, 'Both positions ambiguous' );
+	is( $summary->{'positions_without_valid_data'}, 1, 'One missing position' );
+	is( $summary->{'positions_with_variation'},     1, 'One legacy variable position' );
+	is( $summary->{'mean_conservation'},            1, 'Only observed valid residue conserved' );
+	is( $summary->{'mean_entropy'},                 0, 'Zero entropy among valid residues' );
+	ok( !defined $summary->{'mean_diversity'}, 'Insufficient valid observations for diversity' );
+	is( $summary->{'diversity_site_count'}, 0, 'No evaluable diversity positions' );
+};
+subtest 'Alignment without valid residues' => sub {
+	my $sites   = get_site_stats( [ { sequence => 'N-' }, { sequence => 'N-' } ] );
+	$summary = get_alignment_summary($sites);
+	is( $summary->{'positions_without_valid_data'}, 2, 'Both positions missing' );
+	is( $summary->{'positions_with_gaps'},          1, 'One entirely gapped position' );
+	is( $summary->{'positions_with_gap_variation'}, 0, 'No gap variation' );
+	is( $summary->{'mean_coverage'},                0, 'No valid residue coverage' );
+	foreach my $metric (qw(entropy conservation diversity)) {
+		ok( !defined $summary->{"mean_$metric"}, "Mean $metric undefined" );
+		is( $summary->{"${metric}_site_count"}, 0, "No evaluable $metric positions" );
+	}
+};
+subtest 'Single allele alignment summary' => sub {
+	my $sites   = get_site_stats( [ { sequence => 'ACGT' } ] );
+	$summary = get_alignment_summary($sites);
+	is( $summary->{'sequence_count'},    1, 'One allele definition' );
+	is( $summary->{'fully_conserved'},   4, 'Four fully conserved positions' );
+	is( $summary->{'mean_entropy'},      0, 'Zero entropy' );
+	is( $summary->{'mean_conservation'}, 1, 'Complete conservation' );
+	ok( !defined $summary->{'mean_diversity'}, 'Pairwise diversity undefined for one allele' );
+};
+subtest 'Weighted protein alignment summary' => sub {
+	my $records = [ { sequence => 'MA*X', weight => 3 }, { sequence => 'MVAX', weight => 1 } ];
+	my $sites   = get_site_stats( $records, { data_type => 'peptide' } );
+	$summary = get_alignment_summary( $sites, { data_type => 'peptide' } );
+	is( $summary->{'sequence_count'},               4, 'Weighted allele count' );
+	is( $summary->{'alignment_length'},             4, 'Four protein positions' );
+	is( $summary->{'fully_conserved'},              1, 'One fully conserved position' );
+	is( $summary->{'substitution_polymorphic'},     1, 'One amino acid substitution position' );
+	is( $summary->{'positions_with_stops'},         1, 'One position with stops' );
+	is( $summary->{'positions_with_ambiguity'},     1, 'One ambiguous position' );
+	is( $summary->{'positions_without_valid_data'}, 1, 'One missing position' );
+	is( $summary->{'entropy_site_count'},           3, 'Three entropy observations' );
+	is( $summary->{'diversity_site_count'},         2, 'Two diversity observations' );
+	cmp_ok( abs( $summary->{'mean_stop_proportion'} - 0.1875 ), '<', 1e-10, 'Correct weighted stop proportion' );
+};
+subtest 'Empty alignment summary' => sub {
+	$summary = get_alignment_summary( [] );
+	is( $summary->{'alignment_length'},         0, 'Empty alignment' );
+	is( $summary->{'sequence_count'},           0, 'No sequences represented' );
+	is( $summary->{'fully_conserved'},          0, 'No conserved positions' );
+	is( $summary->{'substitution_polymorphic'}, 0, 'No substitutions' );
+	foreach my $metric (qw(entropy conservation diversity coverage)) {
+		ok( !defined $summary->{"mean_$metric"}, "Mean $metric undefined for empty alignment" );
+		is( $summary->{"${metric}_site_count"}, 0, "No $metric observations" );
+	}
+};
+subtest 'Invalid alignment summary arguments' => sub {
+	eval { get_alignment_summary( {} ); };
+	like( $@, qr/Expected[ ]an[ ]array[ ]reference/x, 'Invalid site statistics argument rejected' );
+	eval { get_alignment_summary( [], { data_type => 'invalid' } ); };
+	like( $@, qr/Invalid[ ]data[ ]type/x, 'Invalid data type rejected' );
 };
 done_testing;

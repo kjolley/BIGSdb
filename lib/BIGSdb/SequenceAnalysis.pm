@@ -31,6 +31,7 @@ our @EXPORT_OK = qw(
   get_length_histogram
   translate_records
   group_identical_sequences
+  get_alignment_summary
 );
 
 sub _prepare {
@@ -153,7 +154,8 @@ sub get_site_stats {
 		my $gap       = $counts{'-'} // 0;
 		my $stop      = $type eq 'peptide' ? ( $counts{'*'} // 0 ) : 0;
 		my $ambiguous = $total - $n - $gap - $stop;
-		push @sites, {
+		push @sites,
+		  {
 			position             => $i + 1,
 			counts               => \%counts,
 			sequence_count       => $total,
@@ -169,9 +171,81 @@ sub get_site_stats {
 			conservation         => $n     ? $counts{ $residues[0] } / $n    : undef,
 			entropy              => $n     ? $entropy                        : undef,
 			diversity            => $n > 1 ? 1 - $same / ( $n * ( $n - 1 ) ) : undef
-		};
+		  };
 	}
 	return \@sites;
+}
+
+sub get_alignment_summary {
+	my ( $sites, $options ) = @_;
+	$options //= {};
+	croak 'Expected an array reference of site statistics'
+	  if ref $sites ne 'ARRAY';
+	croak 'Expected an options hash reference'
+	  if ref $options ne 'HASH';
+	my $type = $options->{'data_type'} // 'DNA';
+	croak 'Invalid data type'
+	  if $type ne 'DNA' && $type ne 'peptide';
+	my $alphabet = $type eq 'DNA' ? 'ACGT' : 'ACDEFGHIKLMNPQRSTVWY';
+	my %valid    = map { $_ => 1 } split //x, $alphabet;
+	my $summary  = {
+		alignment_length             => scalar @$sites,
+		sequence_count               => @$sites ? $sites->[0]->{'sequence_count'} : 0,
+		substitution_polymorphic     => 0,
+		fully_conserved              => 0,
+		positions_with_gaps          => 0,
+		positions_with_gap_variation => 0,
+		positions_with_ambiguity     => 0,
+		positions_with_stops         => 0,
+		positions_without_valid_data => 0,
+		positions_with_variation     => 0
+	};
+	my @metrics = qw(
+	  entropy conservation diversity coverage
+	  gap_proportion ambiguous_proportion stop_proportion
+	);
+	my ( %sums, %counts );
+
+	foreach my $site (@$sites) {
+		_update_alignment_summary( $summary, $site, \%valid );
+		foreach my $metric (@metrics) {
+			next if !defined $site->{$metric};
+			$sums{$metric} += $site->{$metric};
+			$counts{$metric}++;
+		}
+	}
+	foreach my $metric (@metrics) {
+		$summary->{"mean_$metric"} =
+			$counts{$metric}
+		  ? $sums{$metric} / $counts{$metric}
+		  : undef;
+		$summary->{"${metric}_site_count"} = $counts{$metric} // 0;
+	}
+	return $summary;
+}
+
+sub _update_alignment_summary {
+	my ( $summary, $site, $valid ) = @_;
+	my $counts         = $site->{'counts'};
+	my $total          = $site->{'sequence_count'};
+	my $valid_residues = grep { $valid->{$_} && $counts->{$_} } keys %$counts;
+	$summary->{'substitution_polymorphic'}++
+	  if $valid_residues > 1;
+	$summary->{'fully_conserved'}++
+	  if $valid_residues == 1 && $site->{'valid_count'} == $total;
+	$summary->{'positions_with_gaps'}++
+	  if $site->{'gap_count'};
+	$summary->{'positions_with_gap_variation'}++
+	  if $site->{'gap_count'} && $site->{'gap_count'} < $total;
+	$summary->{'positions_with_ambiguity'}++
+	  if $site->{'ambiguous_count'};
+	$summary->{'positions_with_stops'}++
+	  if $site->{'stop_count'};
+	$summary->{'positions_without_valid_data'}++
+	  if !$site->{'valid_count'};
+	$summary->{'positions_with_variation'}++
+	  if keys %$counts > 1;
+	return;
 }
 
 sub get_length_histogram {
