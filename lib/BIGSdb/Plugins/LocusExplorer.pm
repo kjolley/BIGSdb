@@ -40,7 +40,6 @@ my $logger = get_logger('BIGSdb.Plugins');
 use Bio::SeqIO;
 use constant MAX_SEQUENCES              => 5000;
 use constant MAX_DISPLAY_PROTEIN_GROUPS => 100;
-use constant MAX_DISPLAY_ALIGNMENT_ROWS => 20;
 use constant DEFAULT_INSPECTION_LIMIT   => 50;
 use constant MAX_INSPECTION_LIMIT       => 200;
 use constant DEFAULT_SEQUENCE_ROWS      => 25;
@@ -541,46 +540,6 @@ sub _get_available_analyses {
 		  && $self->{'config'}->{'jobs_db'};
 	}
 	return \@analyses;
-}
-
-sub run_job {
-	my ( $self, $job_id, $params ) = @_;
-	my $locus = $params->{'locus'};
-	$self->{'jobManager'}->update_job_status( $job_id, { percent_complete => -1 } );    #indeterminate length of time
-	$params->{'analysis'} //= 'snp';
-	my @allele_ids = split /\|\|/x, $params->{'allele_ids'};
-	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
-	if ( $params->{'analysis'} eq 'snp' ) {
-		my ( $seqs, undef, $prefix ) = $self->_get_seqs( $params->{'locus'}, \@allele_ids );
-		if ( !@$seqs ) {
-			$self->{'jobManager'}
-			  ->update_job_status( $job_id, { message_html => '<p>No sequences retrieved for analysis.</p>' } );
-			return;
-		}
-		my $temp      = BIGSdb::Utils::get_random();
-		my $html_file = "$self->{'config'}->{tmp_dir}/$temp.html";
-		my ( $buffer, $freqs ) = $self->get_snp_schematic( $locus, $seqs, undef, $params->{'alignwidth'} );
-		open( my $html_fh, '>', $html_file ) || $logger->error("Can't open $html_file for writing");
-		print $html_fh $self->get_html_header($locus);
-		say $html_fh q(<h1>Polymorphic site analysis</h1><div class="box" id="resultspanel">);
-		print $html_fh $buffer;
-		say $html_fh q(</div>);
-		( $buffer, undef ) = $self->get_freq_table( $freqs, $locus_info );
-		print $html_fh $buffer;
-		say $html_fh q(</body></html>);
-		$self->{'jobManager'}
-		  ->update_job_output( $job_id, { filename => "$temp.html", description => 'Locus schematic (HTML format)' } );
-		$self->delete_temp_files("$prefix*");
-	} elsif ( $params->{'analysis'} eq 'translate' ) {
-		my $orf        = $locus_info->{'orf'} // 1;
-		my $final_file = $self->_run_translate( $locus, \@allele_ids, { alignwidth => $params->{'alignwidth'} } );
-		if ( -e $final_file ) {
-			( my $rel_file_path = $final_file ) =~ s/.*\///x;
-			$self->{'jobManager'}->update_job_output( $job_id,
-				{ filename => $rel_file_path, description => 'Aligned translated sequence' } );
-		}
-	}
-	return;
 }
 
 sub _print_analysis_navigation {
@@ -1258,8 +1217,64 @@ sub _print_variation_landscape {
 	  . q(All coordinates refer to alignment positions.</p>);
 	$self->_print_residue_map_controls($length);
 	$self->_print_selected_site_panel;
+	$self->_print_sequence_explorer($length);
+	$self->_print_site_membership_panel;
 	$self->_print_region_finder( $length, $options->{'data_type'} );
 	say qq(<script type="application/json" class="variation_data">$json</script>);
+	say q(</div>);
+	return;
+}
+
+sub _print_sequence_explorer {
+	my ( $self, $length ) = @_;
+	say q(<details class="variation_sequence_explorer" hidden>);
+	say q(<summary>Sequence Explorer</summary>);
+	say q(<div class="locus_variation_controls">);
+	say q(<label>Sequences <select class="sequence_filter">);
+	say q(<option value="all">All sequences</option>);
+	say q(<option value="site" disabled>Selected residue group</option>);
+	say q(</select></label>);
+	say q(<label>Window <select class="sequence_width">);
+
+	foreach my $width (qw(25 50 100 200)) {
+		my $selected = $width == 50 ? ' selected' : q();
+		say qq(<option value="$width"$selected>$width positions</option>);
+	}
+	say q(</select></label>);
+	say q(<label>Rows <select class="sequence_rows">);
+	foreach my $rows (qw(10 25 50 100)) {
+		my $selected = $rows == 25 ? ' selected' : q();
+		say qq(<option value="$rows"$selected>$rows</option>);
+	}
+	say q(</select></label></div>);
+	say q(<div class="locus_variation_controls">);
+	say q(<label><input type="checkbox" class="sequence_differences"> ) . q(Differences only</label>);
+	say q(<label><input type="checkbox" class="sequence_colours" checked> ) . q(Residue colours</label>);
+	say q(</div>);
+	say q(<p class="sequence_filter_description comment" hidden></p>);
+	$self->_print_sequence_navigation($length);
+	say q(<p class="sequence_status" role="status"></p>);
+	say q(<div class="sequence_alignment_view" tabindex="0" ) . q(aria-label="Scrollable sequence alignment"></div>);
+	say q(<div class="sequence_row_navigation"></div>);
+	say q(<p class="comment">Consensus is calculated from the complete alignment, )
+	  . q(not just the displayed sequences. All coordinates are alignment positions.</p>);
+	say q(</details>);
+	return;
+}
+
+sub _print_sequence_navigation {
+	my ( $self, $length ) = @_;
+	say q(<div class="sequence_navigation">);
+	say q(<button type="button" class="sequence_previous" )
+	  . q(aria-label="Previous sequence region">)
+	  . q(<span class="fas fa-chevron-left" aria-hidden="true"></span></button>);
+	say q(<label>Alignment position )
+	  . q(<input type="number" class="sequence_position" )
+	  . qq(min="1" max="$length" value="1"></label>);
+	say q(<button type="button" class="sequence_next" )
+	  . q(aria-label="Next sequence region">)
+	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></button>);
+	say q(<span class="sequence_coordinates"></span>);
 	say q(</div>);
 	return;
 }
@@ -1435,6 +1450,13 @@ sub _print_selected_site_panel {
 	say q(<p class="comment variation_inspection_hint" hidden>)
 	  . q(Select a residue to inspect its allele or protein membership.</p>);
 	say q(<div class="variation_site_counts"></div>);
+	return;
+}
+
+sub _print_site_membership_panel {
+	my ($self) = @_;
+	say q(<details class="variation_site_inspection" hidden>);
+	say q(<summary>Allele and protein membership</summary>);
 	say q(<section class="variation_site_inspection" hidden>);
 	say q(<h4 class="variation_inspection_heading"></h4>);
 	say q(<p class="variation_inspection_status" role="status"></p>);
@@ -1446,6 +1468,7 @@ sub _print_selected_site_panel {
 	  . q(<span class="fas fa-copy" aria-hidden="true"></span> Copy displayed IDs</button>);
 	say q(<button type="button" class="variation_inspection_profiles" disabled>)
 	  . q(Calculate scheme profiles</button>);
+	say q(<button type="button" class="variation_inspection_sequences" disabled>) . q(View matching sequences</button>);
 	say q(</div>);
 	say q(<p class="variation_copy_status" role="status"></p>);
 	say q(<div class="variation_profile_results"></div>);
@@ -1454,6 +1477,7 @@ sub _print_selected_site_panel {
 	  . q(Open standalone Site Explorer )
 	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></a></p>);
 	say q(</section>);
+	say q(</details>);
 	return;
 }
 
@@ -1625,7 +1649,6 @@ sub _print_completed_translation {
 	$self->_print_translation_summary( $locus, $resources );
 	$self->_print_protein_groups($resources);
 	$self->_print_protein_variation( $locus, $resources, $job_id );
-	$self->_print_protein_alignment($resources);
 	$self->_print_translation_downloads($resources);
 	return 1;
 }
@@ -1757,68 +1780,6 @@ sub _print_protein_variation {
 		}
 	);
 	return;
-}
-
-sub _print_protein_alignment {
-	my ( $self, $resources ) = @_;
-	my $records = $resources->{'alignment'};
-	my $sites   = $resources->{'site_stats'};
-	say q(<div class="box" id="protein_alignment">);
-	say q(<h3>Protein alignment</h3>);
-	if ( !@$records ) {
-		say q(<p>No non-empty translated sequences are available for alignment.</p>);
-		say q(</div>);
-		return;
-	}
-	my $display_count = @$records;
-	$display_count = MAX_DISPLAY_ALIGNMENT_ROWS
-	  if $display_count > MAX_DISPLAY_ALIGNMENT_ROWS;
-	if ( $display_count < @$records ) {
-		say qq(<p>Showing $display_count of )
-		  . scalar(@$records)
-		  . q( distinct proteins. The complete alignment is available to download.</p>);
-	}
-	my $consensus = join q(),
-	  map { $_->{'gap_count'} == $_->{'sequence_count'} ? '-' : $_->{'consensus'} // 'X' } @$sites;
-	my $width = $self->{'prefs'}->{'alignwidth'} // 100;
-	$width = 100
-	  if !BIGSdb::Utils::is_int($width) || $width < 1;
-	my $length = length $consensus;
-	say q(<div class="scrollable"><pre>);
-	for ( my $start = 0 ; $start < $length ; $start += $width ) {
-		my $end = $start + $width;
-		$end = $length if $end > $length;
-		my $segment = substr( $consensus, $start, $width );
-		printf "%-20s %s\n", 'Alignment position', ( $start + 1 ) . "-$end";
-		printf "%-20s %s\n", 'Consensus', $segment;
-		foreach my $i ( 0 .. $display_count - 1 ) {
-			my $record   = $records->[$i];
-			my $label    = "$record->{'id'} ($record->{'weight'})";
-			my $sequence = substr( $record->{'sequence'}, $start, $width );
-			printf "%-20s %s\n", $label, $self->_get_highlighted_protein_segment( $sequence, $segment );
-		}
-		say q();
-	}
-	say q(</pre></div>);
-	say q(<p class="comment">Numbers in parentheses indicate the number of allele definitions )
-	  . q(encoding each protein. Differences from the allele-weighted consensus are highlighted.</p>);
-	say q(</div>);
-	return;
-}
-
-sub _get_highlighted_protein_segment {
-	my ( $self, $sequence, $consensus ) = @_;
-	my $buffer = q();
-	for my $i ( 0 .. length($sequence) - 1 ) {
-		my $residue = uc substr( $sequence, $i, 1 );
-		my $major   = substr( $consensus, $i, 1 );
-		if ( $residue eq $major ) {
-			$buffer .= $residue;
-		} else {
-			$buffer .= qq(<strong class="protein_difference">$residue</strong>);
-		}
-	}
-	return $buffer;
 }
 
 sub _get_gc_histogram {
@@ -2212,68 +2173,7 @@ sub _print_interface {
 	return;
 }
 
-sub _get_seqs {
-	my ( $self, $locus, $allele_ids, $options ) = @_;
 
-	#options: count_only - don't align, just count how many sequences would be included.
-	$options = {} if ref $options ne 'HASH';
-	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
-	my @seqs;
-	my $temp     = BIGSdb::Utils::get_random();
-	my $tempfile = "$self->{'config'}->{'secure_tmp_dir'}/$temp.txt";
-	open( my $fh, '>', $tempfile ) or $logger->error("could not open temp file $tempfile");
-	my $i    = 0;
-	my $data = $self->{'datastore'}->run_query( 'SELECT allele_id,sequence FROM sequences WHERE locus=?',
-		$locus, { fetch => 'all_arrayref', slice => {} } );
-	my %selected_id = map { $_ => 1 } @$allele_ids;
-
-	foreach my $allele (@$data) {
-		next if !$selected_id{ $allele->{'allele_id'} };
-		push @seqs, $allele->{'sequence'};
-		say $fh ">$allele->{'allele_id'}";
-		say $fh $allele->{'sequence'};
-		$i++;
-	}
-	close $fh;
-	if ( $options->{'count_only'} ) {
-		unlink $tempfile;
-		return $i;
-	}
-	my $seq_file;
-	my $aligned_file = "$self->{'config'}->{secure_tmp_dir}/$temp.aligned";
-	if ( $self->_does_seq_length_vary( $locus, $allele_ids ) ) {
-		if ( $options->{'print_status'} ) {
-			local $| = 1;
-			say q(<div class="hideonload"><p>Please wait - aligning (do not refresh) ...</p>)
-			  . q(<p><span class="wait_icon fas fa-sync-alt fa-spin fa-4x"></span></p></div>);
-			if ( $ENV{'MOD_PERL'} ) {
-				eval { $self->{'mod_perl_request'}->rflush };
-				return if $self->{'mod_perl_request'}->connection->aborted;
-			}
-		}
-		if ( -x $self->{'config'}->{'mafft_path'} ) {
-			my $threads =
-			  BIGSdb::Utils::is_int( $self->{'config'}->{'mafft_threads'} )
-			  ? $self->{'config'}->{'mafft_threads'}
-			  : 1;
-			system(
-				"$self->{'config'}->{'mafft_path'} --thread $threads --quiet --preservecase $tempfile > $aligned_file");
-		} elsif ( -x $self->{'config'}->{'muscle_path'} ) {
-			system( $self->{'config'}->{'muscle_path'}, '-in', $tempfile, '-fastaout', $aligned_file, '-quiet' );
-		} else {
-			$logger->error('No aligner available.');
-		}
-		my $seqio_object = Bio::SeqIO->new( -file => $aligned_file, -format => 'Fasta' );
-		undef @seqs;
-		while ( my $seq_object = $seqio_object->next_seq ) {
-			push @seqs, $seq_object->seq;
-		}
-		$seq_file = "$temp.aligned";
-	} else {
-		$seq_file = "$temp.txt";
-	}
-	return ( \@seqs, $seq_file, $temp );
-}
 
 sub _snp {
 	my ( $self, $context ) = @_;
@@ -2853,72 +2753,6 @@ sub _translate {
 		}
 	);
 	return;
-}
-
-sub _run_translate {
-	my ( $self, $locus, $allele_ids, $options ) = @_;
-	$options = {} if ref $options ne 'HASH';
-	my %seqs_hash;
-	my %selected = map { $_ => 1 } @$allele_ids;
-	my $alleles  = $self->{'datastore'}->run_query( 'SELECT allele_id,sequence FROM sequences WHERE locus=?',
-		$locus, { fetch => 'all_arrayref', slice => {} } );
-	foreach my $allele (@$alleles) {
-		next if !$selected{ $allele->{'allele_id'} };
-		$seqs_hash{ $allele->{'allele_id'} } = $allele->{'sequence'};
-	}
-	my $seq_count  = keys %seqs_hash;
-	my $temp       = BIGSdb::Utils::get_random();
-	my $temp_file  = "$self->{'config'}->{'secure_tmp_dir'}/$temp.txt";
-	my $out_file   = "$self->{'config'}->{'tmp_dir'}/$temp.pep";
-	my $final_file = "$self->{'config'}->{'tmp_dir'}/$temp.aln";
-	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
-	my $orf        = $locus_info->{'orf'} // 1;
-	open( my $fh, '>', "$temp_file" ) or $logger->error("could not open temp file $temp_file");
-
-	if ( $locus_info->{'allele_id_format'} eq 'integer' ) {
-		foreach ( sort { $a <=> $b } keys %seqs_hash ) {
-			say $fh ">$_\n$seqs_hash{$_}";
-		}
-	} else {
-		foreach ( sort { $a cmp $b } keys %seqs_hash ) {
-			say $fh ">$_\n$seqs_hash{$_}";
-		}
-	}
-	close $fh;
-	my %orf_frame = (
-		1 => 1,
-		2 => 2,
-		3 => 3,
-		4 => -1,
-		5 => -2,
-		6 => -3
-	);
-	system( "$self->{'config'}->{'emboss_path'}/transeq -sequence $temp_file -outseq "
-		  . "$out_file -frame $orf_frame{$orf} -trim -clean 2> /dev/null" );
-	if ( $seq_count > 1 ) {
-		if ( $self->_does_seq_length_vary( $locus, $allele_ids ) ) {
-			my $aligned_file = "$self->{'config'}->{secure_tmp_dir}/$temp.aligned";
-			if ( -x $self->{'config'}->{'mafft_path'} ) {
-				my $threads =
-				  BIGSdb::Utils::is_int( $self->{'config'}->{'mafft_threads'} )
-				  ? $self->{'config'}->{'mafft_threads'}
-				  : 1;
-				system( "$self->{'config'}->{'mafft_path'} --thread $threads "
-					  . "--quiet --preservecase $out_file > $aligned_file" );
-			} elsif ( -x $self->{'config'}->{'muscle_path'} ) {
-				system( $self->{'config'}->{'muscle_path'}, '-quiet', ( -in => $out_file, -out => $aligned_file ) );
-			}
-			unlink $out_file;
-			$out_file = $aligned_file;
-		}
-		my $alignwidth = $options->{'alignwidth'} // $self->{'prefs'}->{'alignwidth'} // 100;
-		system( "$self->{'config'}->{'emboss_path'}/showalign -nosimilarcase -width $alignwidth "
-			  . "-sequence $out_file -outfile $final_file 2> /dev/null" );
-		unlink $temp_file;
-	} else {
-		$final_file = $out_file;
-	}
-	return $final_file;
 }
 
 sub get_freq_table {

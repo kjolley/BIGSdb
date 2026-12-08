@@ -1835,10 +1835,6 @@ span.highlightvalue {
 	color: var(--nuc-C);
 }
 
-.protein_difference {
-	text-decoration: underline;
-}
-
 /*Using Courier here because IBM Mono doesn't size &nbsp; correctly!*/
 div.seqmap {
 	font-family: 'Courier New', Courier, monospace
@@ -4174,6 +4170,201 @@ button.variation_protein_group:hover {
 	display: none;
 }
 
+/* Locus Explorer sequence alignment viewer */
+
+.variation_sequence_explorer {
+	margin-top: 1.5em;
+	padding-top: 1em;
+	border-top: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+.variation_sequence_explorer[hidden],
+.sequence_filter_description[hidden] {
+	display: none;
+}
+
+.variation_sequence_explorer>summary {
+	cursor: pointer;
+	font-size: 1.15em;
+	font-weight: 600;
+	padding: 0.5em 0;
+}
+
+.sequence_navigation {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.6em 1em;
+	margin: 1em 0;
+}
+
+.sequence_navigation label {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5em;
+}
+
+.sequence_position {
+	width: 6em;
+}
+
+.sequence_coordinates {
+	font-size: 0.9em;
+	font-variant-numeric: tabular-nums;
+}
+
+.sequence_alignment_view {
+	max-width: 100%;
+	max-height: 650px;
+	overflow: auto;
+	isolation: isolate;
+	border: 1px solid rgba(128, 128, 128, 0.25);
+	border-radius: 0.4em;
+}
+
+.sequence_alignment_table {
+	border-collapse: separate;
+	border-spacing: 0;
+	width: max-content;
+	font-variant-numeric: tabular-nums;
+}
+
+.sequence_alignment_table th,
+.sequence_alignment_table td {
+	box-sizing: border-box;
+	padding: 0;
+	border: 0;
+}
+
+.sequence_alignment_table thead {
+	position: sticky;
+	top: 0;
+	z-index: 3;
+	background: var(--sequence-background, #fff);
+}
+
+.sequence_alignment_table .sequence_identifier {
+	position: sticky;
+	left: 0;
+	z-index: 2;
+	width: 12em;
+	min-width: 12em;
+	max-width: 12em;
+	padding: 0.35em 0.8em;
+	text-align: left;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: inherit;
+	background: var(--sequence-background, #fff);
+	border-right: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+.sequence_alignment_table thead .sequence_identifier {
+	z-index: 4;
+}
+
+.sequence_alignment_table .sequence_record_id {
+	display: inline;
+	visibility: visible;
+	font-weight: 600;
+	color: inherit;
+}
+
+.sequence_record_weight {
+	font-size: 0.8em;
+	font-weight: normal;
+	opacity: 0.75;
+}
+
+.sequence_coordinate,
+.sequence_residue {
+	width: 1.8em;
+	min-width: 1.8em;
+	height: 1.8em;
+	text-align: center;
+}
+
+.sequence_coordinate button {
+	display: block;
+	width: 100%;
+	height: 100%;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: 0.75em;
+	cursor: pointer;
+}
+
+.sequence_coordinate button[aria-pressed="true"] {
+	font-weight: 700;
+	text-decoration: underline;
+}
+
+.sequence_coordinate button:focus-visible {
+	outline: 2px solid currentColor;
+	outline-offset: -2px;
+}
+
+.sequence_residue {
+	font-family: monospace;
+	cursor: pointer;
+}
+
+.sequence_residue span {
+	display: block;
+	margin: 1px;
+	padding: 0.25em 0;
+	border-radius: 2px;
+}
+
+.sequence_coloured span {
+	background: color-mix(in srgb,
+			var(--sequence-residue-colour) 16%,
+			transparent);
+}
+
+.sequence_coloured.sequence_difference span {
+	background: color-mix(in srgb,
+			var(--sequence-residue-colour) 45%,
+			transparent);
+}
+
+.sequence_difference {
+	font-weight: 700;
+}
+
+.sequence_selected_position {
+	box-shadow:
+		inset 1px 0 #c28b30,
+		inset -1px 0 #c28b30;
+}
+
+.sequence_alignment_table tbody tr:nth-child(even) {
+	background: rgba(128, 128, 128, 0.045);
+}
+
+.sequence_alignment_table tbody tr:hover {
+	background: rgba(128, 128, 128, 0.09);
+}
+
+.sequence_row_navigation {
+	margin-top: 0.8em;
+}
+
+.sequence_status:empty,
+.sequence_row_navigation:empty {
+	display: none;
+}
+
+.variation_site_inspection > summary {
+	cursor: pointer;
+	font-size: 1.15em;
+	font-weight: 600;
+	padding: 0.4em 0;
+}
 
 .dropzone {
 	border: dashed 3px #666;

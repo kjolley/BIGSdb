@@ -836,4 +836,39 @@ subtest 'Site profile response' => sub {
 		is( $result->{'profiles'}->[0]->{'proportion'}, 0.25, 'Correct profile proportion' );
 	}
 };
+subtest 'Filtered protein sequence navigation' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( pos     => 3 );
+	$q->param( residue => 'V' );
+	$q->param( start   => 1 );
+	$q->param( width   => 1 );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'total_records'}, 1, 'One protein matches selected residue' );
+	is_deeply(
+		$result->{'records'},
+		[
+			{
+				id           => 'protein_2',
+				sequence     => 'M',
+				allele_count => 1
+			}
+		],
+		'Matching protein returned outside filter position'
+	);
+	$q->param( start => 2 );
+	$result = $plugin->_get_sequence_window($resource);
+	is_deeply(
+		$result->{'records'},
+		[
+			{
+				id           => 'protein_2',
+				sequence     => 'K',
+				allele_count => 1
+			}
+		],
+		'Protein filter retained when navigating alignment'
+	);
+};
 done_testing;

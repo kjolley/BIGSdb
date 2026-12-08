@@ -297,7 +297,15 @@ var BIGSdbLocusExplorer = (function() {
 		this.profileRequest = null;
 		this.proteinRequest = null;
 		this.displayedIds = [];
+		this.sequenceRequest = null;
+		this.sequenceRequestKey = null;
+		this.sequenceCache = new Map();
+		this.sequenceResult = null;
+		this.sequenceResultKey = null;
+		this.sequenceOffset = 0;
+		this.sequenceFilter = null;
 		this.bindControls();
+		this.initialiseSequenceExplorer();
 		this.bindInspectionControls();
 		this.renderLegend();
 		this.renderChart();
@@ -1053,6 +1061,82 @@ var BIGSdbLocusExplorer = (function() {
 
 		this.renderMap();
 		this.renderSelectedSite();
+		this.updateSequenceFilterControl();
+		this.updateSequenceExplorer();
+	};
+
+	Landscape.prototype.navigateSequenceRegion = function(direction) {
+		const width = Number(
+			this.$root.find('.sequence_width').val()
+		);
+
+		this.selectPosition(
+			this.selected + direction * width
+		);
+	};
+
+	Landscape.prototype.getSequenceWindow = function() {
+		const requestedWidth = Number(
+			this.$root.find('.sequence_width').val()
+		);
+
+		const width = Math.min(
+			requestedWidth,
+			this.sites.length
+		);
+
+		const start = Math.max(
+			1,
+			Math.min(
+				this.sites.length - width + 1,
+				this.selected - Math.floor(width / 2)
+			)
+		);
+
+		return {
+			start: start,
+			end: start + width - 1,
+			width: width
+		};
+	};
+
+	Landscape.prototype.updateSequenceFilterControl = function() {
+		const $filter = this.$root.find('.sequence_filter');
+
+		if (!$filter.length) {
+			return;
+		}
+
+		const active = this.sequenceFilter || this.inspection;
+
+		const $option = $filter.find('option[value="site"]');
+
+		$option.prop('disabled', !active);
+
+		$option.text(
+			active
+				? 'Position ' + active.position +
+				' = ' + active.residue
+				: 'Selected residue group'
+		);
+
+		$filter.val(this.sequenceFilter ? 'site' : 'all');
+
+		const $description = this.$root.find(
+			'.sequence_filter_description'
+		);
+
+		if (this.sequenceFilter) {
+			$description.text(
+				'Showing sequences containing ' +
+				this.sequenceFilter.residue +
+				' at alignment position ' +
+				this.sequenceFilter.position +
+				'. This filter remains fixed during navigation.'
+			).prop('hidden', false);
+		} else {
+			$description.empty().prop('hidden', true);
+		}
 	};
 
 	Landscape.prototype.renderLegend = function() {
@@ -1417,8 +1501,8 @@ var BIGSdbLocusExplorer = (function() {
 		this.inspection = null;
 		this.cancelInspectionRequests();
 		this.displayedIds = [];
-
 		this.$root.find('.variation_site_inspection')
+			.prop('open', false)
 			.prop('hidden', true);
 
 		this.$root.find(
@@ -1448,6 +1532,10 @@ var BIGSdbLocusExplorer = (function() {
 			.on('click', function() {
 				self.loadSiteProfiles();
 			});
+		this.$root.find('.variation_inspection_sequences')
+			.on('click', function() {
+				self.showMatchingSequences();
+			});
 	};
 
 	Landscape.prototype.inspectResidue = function(residue, offset) {
@@ -1467,6 +1555,20 @@ var BIGSdbLocusExplorer = (function() {
 		};
 
 		this.inspection = state;
+		if (this.sequenceFilter &&
+			(this.sequenceFilter.position !== state.position ||
+				this.sequenceFilter.residue !== state.residue)) {
+
+			this.sequenceFilter = {
+				position: state.position,
+				residue: state.residue
+			};
+
+			this.sequenceOffset = 0;
+		}
+
+		this.updateSequenceFilterControl();
+		this.updateSequenceExplorer();
 
 		this.$root.find('.variation_site_inspection')
 			.prop('hidden', false);
@@ -1575,6 +1677,51 @@ var BIGSdbLocusExplorer = (function() {
 
 		this.$root.find('.variation_inspection_profiles')
 			.prop('disabled', !result.allele_count);
+		this.$root.find('.variation_inspection_sequences')
+			.prop('disabled', !result.total);
+
+		this.updateSequenceFilterControl();
+	};
+
+
+	Landscape.prototype.showMatchingSequences = function() {
+		if (!this.inspection) {
+			return;
+		}
+
+		this.sequenceFilter = {
+			position: this.inspection.position,
+			residue: this.inspection.residue
+		};
+
+		this.sequenceOffset = 0;
+
+		const $viewer = this.$root.find(
+			'.variation_sequence_explorer'
+		);
+
+		this.updateSequenceFilterControl();
+
+		$viewer.prop('open', true);
+
+		this.updateSequenceExplorer();
+
+		if ($viewer[0]) {
+			$viewer[0].scrollIntoView({
+				block: 'nearest'
+			});
+		}
+	};
+
+	Landscape.prototype.cancelSequenceRequest = function() {
+		const request = this.sequenceRequest;
+
+		this.sequenceRequest = null;
+		this.sequenceRequestKey = null;
+
+		if (request) {
+			request.abort();
+		}
 	};
 
 	Landscape.prototype.renderAlleleIds = function($container, ids) {
@@ -1594,6 +1741,386 @@ var BIGSdbLocusExplorer = (function() {
 
 		this.$root.find('.variation_inspection_copy')
 			.prop('disabled', !ids.length);
+	};
+
+	Landscape.prototype.updateSequenceExplorer = function() {
+		const $viewer = this.$root.find(
+			'.variation_sequence_explorer'
+		);
+
+		if (!$viewer.length ||
+			!$viewer.prop('open') ||
+			!this.canInspect()) {
+			return;
+		}
+
+		const window = this.getSequenceWindow();
+
+		const limit = Number(
+			$viewer.find('.sequence_rows').val()
+		);
+
+		$viewer.find('.sequence_position').val(this.selected);
+
+		$viewer.find('.sequence_previous')
+			.prop('disabled', this.selected === 1);
+
+		$viewer.find('.sequence_next')
+			.prop('disabled', this.selected === this.sites.length);
+
+		const parameters = {
+			start: window.start,
+			width: window.width,
+			offset: this.sequenceOffset,
+			limit: limit
+		};
+
+		if (this.sequenceFilter) {
+			parameters.pos = this.sequenceFilter.position;
+			parameters.residue = this.sequenceFilter.residue;
+		}
+
+		this.loadSequenceWindow(parameters);
+	};
+
+
+	Landscape.prototype.loadSequenceWindow = function(parameters) {
+		const self = this;
+		const key = JSON.stringify(parameters);
+
+		if (this.sequenceRequestKey === key) {
+			return;
+		}
+
+		this.cancelSequenceRequest();
+
+		if (this.sequenceResultKey === key &&
+			this.sequenceResult) {
+			this.renderSequenceResult(this.sequenceResult);
+			return;
+		}
+
+		if (this.sequenceCache.has(key)) {
+			const result = this.sequenceCache.get(key);
+
+			this.sequenceCache.delete(key);
+			this.sequenceCache.set(key, result);
+
+			this.sequenceResult = result;
+			this.sequenceResultKey = key;
+
+			this.renderSequenceResult(result);
+			return;
+		}
+
+		this.sequenceResult = null;
+		this.sequenceResultKey = null;
+
+		this.$root.find('.sequence_status')
+			.text('Retrieving aligned sequences...');
+
+		this.$root.find(
+			'.sequence_alignment_view, .sequence_row_navigation'
+		).empty();
+
+		this.$root.find('.sequence_coordinates').empty();
+
+		const request = this.requestInspection(
+			'sequenceWindow', parameters
+		);
+
+		this.sequenceRequest = request;
+		this.sequenceRequestKey = key;
+
+		request.done(function(result) {
+			if (self.sequenceRequest !== request) {
+				return;
+			}
+
+			if (result.status !== 'ok') {
+				self.$root.find('.sequence_status').text(
+					result.message ||
+					'Sequence alignment is unavailable.'
+				);
+				return;
+			}
+
+			self.cacheSequenceWindow(key, result);
+
+			self.sequenceResult = result;
+			self.sequenceResultKey = key;
+
+			self.renderSequenceResult(result);
+		});
+
+		request.fail(function(xhr, status) {
+			if (status !== 'abort' &&
+				self.sequenceRequest === request) {
+				self.$root.find('.sequence_status').text(
+					'Unable to retrieve aligned sequences. ' +
+					'Change the position or reopen Sequence Explorer to retry.'
+				);
+			}
+		});
+
+		request.always(function() {
+			if (self.sequenceRequest === request) {
+				self.sequenceRequest = null;
+				self.sequenceRequestKey = null;
+			}
+		});
+	};
+
+	Landscape.prototype.cacheSequenceWindow = function(key, result) {
+		const maxEntries = 12;
+
+		this.sequenceCache.delete(key);
+		this.sequenceCache.set(key, result);
+
+		while (this.sequenceCache.size > maxEntries) {
+			const oldest = this.sequenceCache.keys().next().value;
+			this.sequenceCache.delete(oldest);
+		}
+	};
+
+	Landscape.prototype.getSequenceConsensus = function(result) {
+		const unknown = this.data.data_type === 'DNA'
+			? 'N'
+			: 'X';
+
+		return this.sites.slice(
+			result.start - 1,
+			result.end
+		).map(function(site) {
+			if (site.gap_count === site.sequence_count) {
+				return '-';
+			}
+
+			return site.consensus || unknown;
+		});
+	};
+
+	Landscape.prototype.renderSequenceResult = function(result) {
+		const self = this;
+
+		const translated = result.operation === 'translate';
+
+		const label = translated
+			? 'distinct proteins'
+			: 'allele definitions';
+
+		this.$root.find('.sequence_status').text(
+			result.total_records.toLocaleString() + ' ' +
+			label + ' matching the current selection.'
+		);
+
+		this.$root.find('.sequence_coordinates').text(
+			'Positions ' + result.start + '\u2013' +
+			result.end + ' of ' + result.alignment_length
+		);
+
+		this.renderSequenceAlignment(result);
+
+		this.renderInspectionPagination(
+			this.$root.find('.sequence_row_navigation'),
+			{
+				total: result.total_records,
+				offset: result.offset,
+				limit: result.limit
+			},
+			function(offset) {
+				self.sequenceOffset = offset;
+				self.updateSequenceExplorer();
+			}
+		);
+	};
+
+	Landscape.prototype.renderSequenceAlignment = function(result) {
+		const $container = this.$root.find(
+			'.sequence_alignment_view'
+		);
+
+		const scrollLeft = $container.scrollLeft();
+		const scrollTop = $container.scrollTop();
+
+		$container.empty();
+
+		if (!result.records.length) {
+			$('<p>').text(
+				'No sequences match the current selection.'
+			).appendTo($container);
+
+			return;
+		}
+
+		const consensus = this.getSequenceConsensus(result);
+
+		const options = {
+			differences: this.$root.find(
+				'.sequence_differences'
+			).prop('checked'),
+			colours: this.$root.find(
+				'.sequence_colours'
+			).prop('checked')
+		};
+
+		const $table = $('<table>', {
+			class: 'sequence_alignment_table',
+			'aria-label': 'Aligned sequence fragments'
+		});
+
+		this.renderSequenceHeader(
+			$table, result, consensus, options
+		);
+
+		const $body = $('<tbody>').appendTo($table);
+
+		result.records.forEach(function(record) {
+			this.renderSequenceRow(
+				$body, record, result, consensus, options
+			);
+		}, this);
+
+		$container.append($table);
+
+		$container.scrollLeft(scrollLeft);
+		$container.scrollTop(scrollTop);
+	};
+
+	Landscape.prototype.renderSequenceHeader = function(
+		$table, result, consensus, options
+	) {
+		const self = this;
+
+		const $head = $('<thead>').appendTo($table);
+		const $positions = $('<tr>').appendTo($head);
+		const $consensus = $('<tr>').appendTo($head);
+
+		$('<th>', {
+			class: 'sequence_identifier',
+			scope: 'col'
+		}).text(
+			result.operation === 'translate'
+				? 'Protein group'
+				: 'Allele ID'
+		).appendTo($positions);
+
+		$('<th>', {
+			class: 'sequence_identifier',
+			scope: 'row'
+		}).text('Consensus').appendTo($consensus);
+
+		consensus.forEach(function(residue, index) {
+			const position = result.start + index;
+
+			const $cell = $('<th>', {
+				class: 'sequence_coordinate',
+				scope: 'col'
+			}).appendTo($positions);
+
+			const $button = $('<button>', {
+				type: 'button',
+				title: 'Select alignment position ' + position,
+				'aria-label': 'Select alignment position ' + position,
+				'aria-pressed': String(position === self.selected)
+			}).text(
+				index === 0 || position % 5 === 0
+					? position
+					: '\u00b7'
+			);
+
+			$button.on('click', function() {
+				self.selectPosition(position);
+			});
+
+			$cell.append($button);
+
+			self.createSequenceCell(
+				residue,
+				residue,
+				position,
+				{
+					differences: false,
+					colours: options.colours
+				}
+			).appendTo($consensus);
+		});
+	};
+
+	Landscape.prototype.renderSequenceRow = function(
+		$body, record, result, consensus, options
+	) {
+		const self = this;
+		const $row = $('<tr>').appendTo($body);
+		const $identifier = $('<th>', {
+			class: 'sequence_identifier',
+			scope: 'row'
+		}).appendTo($row);
+
+		$('<span>', {
+			class: 'sequence_record_id'
+		}).text(record.id).appendTo($identifier);
+
+		if (record.allele_count !== undefined) {
+			$('<span>', {
+				class: 'sequence_record_weight',
+				title: 'Number of nucleotide allele definitions'
+			}).text(
+				' (' + record.allele_count.toLocaleString() + ')'
+			).appendTo($identifier);
+		}
+
+		record.sequence.split('').forEach(function(residue, index) {
+			self.createSequenceCell(
+				residue,
+				consensus[index],
+				result.start + index,
+				options
+			).appendTo($row);
+		});
+	};
+
+	Landscape.prototype.createSequenceCell = function(
+		residue, consensus, position, options
+	) {
+		const self = this;
+		residue = residue.toUpperCase();
+		const difference = residue !== consensus;
+		const $cell = $('<td>', {
+			class: 'sequence_residue',
+			title: 'Position ' + position + ': ' + residue
+		});
+
+		$cell.toggleClass(
+			'sequence_difference', difference
+		);
+
+		$cell.toggleClass(
+			'sequence_selected_position',
+			position === this.selected
+		);
+
+		const displayed = options.differences && !difference
+			? '.'
+			: residue;
+
+		$('<span>').text(displayed).appendTo($cell);
+
+		if (options.colours &&
+			(!options.differences || difference)) {
+			$cell[0].style.setProperty(
+				'--sequence-residue-colour',
+				colour(residue, this.data.data_type)
+			);
+
+			$cell.addClass('sequence_coloured');
+		}
+
+		$cell.on('click', function() {
+			self.selectPosition(position);
+		});
+
+		return $cell;
 	};
 
 	Landscape.prototype.renderProteinGroupList = function($container, groups) {
@@ -2056,6 +2583,73 @@ var BIGSdbLocusExplorer = (function() {
 			this.updateRegions();
 		}
 	};
+
+
+	Landscape.prototype.initialiseSequenceExplorer = function() {
+		const self = this;
+		const $viewer = this.$root.find(
+			'.variation_sequence_explorer'
+		);
+
+		if (!$viewer.length || !this.canInspect()) {
+			return;
+		}
+
+		$viewer.prop('hidden', false);
+
+		$viewer.on('toggle', function() {
+			if (this.open) {
+				self.updateSequenceFilterControl();
+				self.updateSequenceExplorer();
+			} else {
+				self.cancelSequenceRequest();
+			}
+		});
+
+		$viewer.find('.sequence_width').on('change', function() {
+			self.updateSequenceExplorer();
+		});
+
+		$viewer.find('.sequence_rows').on('change', function() {
+			self.sequenceOffset = 0;
+			self.updateSequenceExplorer();
+		});
+
+		$viewer.find('.sequence_position').on('change', function() {
+			self.selectPosition(Number(this.value));
+		});
+
+		$viewer.find('.sequence_previous').on('click', function() {
+			self.navigateSequenceRegion(-1);
+		});
+
+		$viewer.find('.sequence_next').on('click', function() {
+			self.navigateSequenceRegion(1);
+		});
+
+		$viewer.find(
+			'.sequence_differences, .sequence_colours'
+		).on('change', function() {
+			if (self.sequenceResult) {
+				self.renderSequenceAlignment(self.sequenceResult);
+			}
+		});
+
+		$viewer.find('.sequence_filter').on('change', function() {
+			self.sequenceFilter = this.value === 'site' &&
+				self.inspection
+				? {
+					position: self.inspection.position,
+					residue: self.inspection.residue
+				}
+				: null;
+
+			self.sequenceOffset = 0;
+			self.updateSequenceFilterControl();
+			self.updateSequenceExplorer();
+		});
+	};
+
 
 	function percentage(value) {
 		return value === null || value === undefined
