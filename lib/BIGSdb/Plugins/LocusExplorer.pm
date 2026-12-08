@@ -27,6 +27,7 @@ use BIGSdb::SequenceAnalysis qw(
   get_sequence_stats
   get_length_histogram
   get_alignment_summary
+  get_consensus_from_sites
 );
 use BIGSdb::Utils;
 use BIGSdb::Constants qw(TEXT_FILE);
@@ -1060,30 +1061,27 @@ sub _print_variation_results {
 			say q(</details>);
 		}
 	}
+	$self->_print_variation_downloads( $records, $sites, $data_type );
 	return;
 }
 
 sub _print_variation_summary {
 	my ( $self, $locus, $summary ) = @_;
-
 	my $cleaned = $self->clean_locus($locus);
 	my $length  = $summary->{'alignment_length'};
-
-	my @items = (
-		[ 'Allele definitions', $summary->{'sequence_count'} ],
-		[ 'Alignment positions', $length ],
-		[ 'Substitution-polymorphic', $summary->{'substitution_polymorphic'} ],
-		[ 'Fully conserved', $summary->{'fully_conserved'} ],
-		[ 'Positions with gaps', $summary->{'positions_with_gaps'} ],
-		[ 'Positions with ambiguity', $summary->{'positions_with_ambiguity'} ],
+	my @items   = (
+		[ 'Allele definitions',           $summary->{'sequence_count'} ],
+		[ 'Alignment positions',          $length ],
+		[ 'Substitution-polymorphic',     $summary->{'substitution_polymorphic'} ],
+		[ 'Fully conserved',              $summary->{'fully_conserved'} ],
+		[ 'Positions with gaps',          $summary->{'positions_with_gaps'} ],
+		[ 'Positions with ambiguity',     $summary->{'positions_with_ambiguity'} ],
 		[ 'Positions without valid data', $summary->{'positions_without_valid_data'} ],
-		[ 'Mean entropy (bits)', _format_variation_value( $summary->{'mean_entropy'}, 3 ) ],
-		[ 'Mean pairwise diversity', _format_variation_value( $summary->{'mean_diversity'}, 3 ) ]
+		[ 'Mean entropy (bits)',          _format_variation_value( $summary->{'mean_entropy'},   3 ) ],
+		[ 'Mean pairwise diversity',      _format_variation_value( $summary->{'mean_diversity'}, 3 ) ]
 	);
-
 	push @items, [ 'Positions with stops', $summary->{'positions_with_stops'} ]
 	  if $summary->{'positions_with_stops'};
-
 	say q(<div class="box">);
 	say qq(<h3>$cleaned</h3>);
 	say q(<div class="locus_variation_summary">);
@@ -1094,20 +1092,16 @@ sub _print_variation_summary {
 		say qq(<strong>$item->[1]</strong>);
 		say q(</div>);
 	}
-
 	say q(</div>);
 	say q(<p class="comment">Statistics describe the selected allele definitions, )
 	  . q(not isolate frequencies. Position categories may overlap. )
 	  . q(Mean statistics exclude positions where the metric is undefined.</p>);
 	say q(</div>);
-
 	return;
 }
 
-
 sub _get_variation_landscape_data {
 	my ( $self, $locus, $sites, $options ) = @_;
-
 	my @fields = qw(
 	  position counts sequence_count valid_count
 	  gap_count ambiguous_count stop_count
@@ -1115,19 +1109,15 @@ sub _get_variation_landscape_data {
 	  gap_proportion ambiguous_proportion stop_proportion
 	  consensus
 	);
-
 	my @data;
 
 	foreach my $site (@$sites) {
 		my %row;
-
 		foreach my $field (@fields) {
 			$row{$field} = $site->{$field};
 		}
-
 		push @data, \%row;
 	}
-
 	my $resource = {
 		db       => $self->{'instance'},
 		page     => 'plugin',
@@ -1136,12 +1126,10 @@ sub _get_variation_landscape_data {
 		function => 'siteExplorer',
 		locus    => $locus
 	};
-
 	foreach my $key (qw(job_id resource_id)) {
 		$resource->{$key} = $options->{$key}
 		  if defined $options->{$key};
 	}
-
 	return {
 		data_type => $options->{'data_type'},
 		sites     => \@data,
@@ -1152,32 +1140,68 @@ sub _get_variation_landscape_data {
 
 sub _get_variation_json {
 	my ( $self, $data ) = @_;
-
 	my $json = JSON->new->ascii->encode($data);
-
 	$json =~ s/</\\u003c/gx;
 	$json =~ s/>/\\u003e/gx;
 	$json =~ s/&/\\u0026/gx;
-
 	return $json;
+}
+
+sub _get_variation_statistics_rows {
+	my ( $self, $sites ) = @_;
+	my @fields = qw(
+	  position consensus sequence_count valid_count
+	  gap_count ambiguous_count stop_count
+	  coverage conservation entropy diversity
+	  gap_proportion ambiguous_proportion stop_proportion
+	);
+	my @rows = (
+		[
+			'Alignment position',
+			'Consensus residue',
+			'Sequence count',
+			'Valid count',
+			'Gap count',
+			'Ambiguous count',
+			'Stop count',
+			'Coverage',
+			'Conservation',
+			'Entropy (bits)',
+			'Pairwise diversity',
+			'Gap proportion',
+			'Ambiguous proportion',
+			'Stop proportion'
+		]
+	);
+
+	foreach my $site (@$sites) {
+		push @rows, [ map { $site->{$_} } @fields ];
+	}
+	return \@rows;
+}
+
+sub _get_variation_residue_rows {
+	my ( $self, $sites ) = @_;
+	my %residues;
+	foreach my $site (@$sites) {
+		$residues{$_} = 1 foreach keys %{ $site->{'counts'} };
+	}
+	my @residues = sort keys %residues;
+	my @rows     = ( [ 'Alignment position', @residues ] );
+	foreach my $site (@$sites) {
+		push @rows, [ $site->{'position'}, map { $site->{'counts'}->{$_} // 0 } @residues ];
+	}
+	return \@rows;
 }
 
 sub _print_variation_landscape {
 	my ( $self, $locus, $sites, $options ) = @_;
-
 	return if !@$sites;
-
 	my $length = scalar @$sites;
-
-	my $data = $self->_get_variation_landscape_data(
-		$locus, $sites, $options
-	);
-
-	my $json = $self->_get_variation_json($data);
-
+	my $data   = $self->_get_variation_landscape_data( $locus, $sites, $options );
+	my $json   = $self->_get_variation_json($data);
 	say q(<div class="box locus_variation_landscape">);
 	say q(<h3>Variation landscape</h3>);
-
 	say q(<div class="locus_variation_controls">);
 	say q(<label>Metric <select class="variation_metric">);
 	say q(<option value="entropy">Shannon entropy</option>);
@@ -1186,90 +1210,203 @@ sub _print_variation_landscape {
 	say q(<option value="gap_proportion">Gap proportion</option>);
 	say q(<option value="ambiguous_proportion">Ambiguous proportion</option>);
 	say q(<option value="coverage">Coverage</option>);
-
 	say q(<option value="stop_proportion">Stop proportion</option>)
 	  if $options->{'data_type'} eq 'peptide';
-
 	say q(</select></label>);
-
 	say q(<label>Smoothing <select class="variation_window">);
 	say q(<option value="1">Individual positions</option>);
 
 	foreach my $window (qw(5 15 31 101)) {
 		say qq(<option value="$window">$window positions</option>);
 	}
-
 	say q(</select></label>);
 	say q(</div>);
-
 	say q(<div class="variation_chart"></div>);
 	say q(<p class="comment">Select a chart position to inspect its residue composition. )
 	  . q(All coordinates refer to alignment positions.</p>);
-
 	$self->_print_residue_map_controls($length);
 	$self->_print_selected_site_panel;
-
+	$self->_print_region_finder( $length, $options->{'data_type'} );
 	say qq(<script type="application/json" class="variation_data">$json</script>);
 	say q(</div>);
+	return;
+}
 
+sub _get_variation_fasta_files {
+	my ( $self, $prefix, $records, $sites, $data_type ) = @_;
+	my $majority = get_consensus_from_sites(
+		$sites,
+		{
+			data_type => $data_type,
+			mode      => 'majority'
+		}
+	);
+	my @files = (
+		{
+			filename => "${prefix}_alignment.fasta",
+			label    => 'Sequence alignment',
+			records  => $records
+		},
+		{
+			filename => "${prefix}_consensus.fasta",
+			label    => 'Majority-rule consensus',
+			records  => [
+				{
+					id       => 'majority_consensus',
+					sequence => $majority
+				}
+			]
+		}
+	);
+	if ( $data_type eq 'DNA' ) {
+		my $iupac = get_consensus_from_sites(
+			$sites,
+			{
+				data_type => 'DNA',
+				mode      => 'iupac'
+			}
+		);
+		push @files,
+		  {
+			filename => "${prefix}_iupac.fasta",
+			label    => 'IUPAC consensus',
+			records  => [
+				{
+					id       => 'iupac_consensus',
+					sequence => $iupac
+				}
+			]
+		  };
+	}
+	return \@files;
+}
+
+sub _print_region_finder {
+	my ( $self, $length, $data_type ) = @_;
+	say q(<section class="variation_region_finder">);
+	say q(<h3>Region finder</h3>);
+	say q(<div class="locus_variation_controls">);
+	say q(<label>Region type <select class="variation_region_type">);
+	say q(<option value="conserved">Conserved regions</option>);
+	say q(<option value="variable">Variable regions</option>);
+	say q(</select></label></div>);
+	say q(<div class="variation_region_controls">);
+	$self->_print_region_threshold(
+		{
+			label => 'Minimum conservation (%)',
+			class => 'region_min_conservation',
+			min   => 0,
+			max   => 100,
+			step  => 0.1,
+			value => 99
+		}
+	);
+	$self->_print_region_threshold(
+		{
+			label  => 'Minimum entropy (bits)',
+			class  => 'region_min_entropy',
+			min    => 0,
+			max    => $data_type eq 'DNA' ? 2 : 4.322,
+			step   => 0.001,
+			value  => 0.5,
+			hidden => 1
+		}
+	);
+	$self->_print_region_threshold(
+		{
+			label => 'Minimum coverage (%)',
+			class => 'region_min_coverage',
+			min   => 0,
+			max   => 100,
+			step  => 0.1,
+			value => 95
+		}
+	);
+	$self->_print_region_threshold(
+		{
+			label => 'Maximum gaps (%)',
+			class => 'region_max_gaps',
+			min   => 0,
+			max   => 100,
+			step  => 0.1,
+			value => 0
+		}
+	);
+	$self->_print_region_threshold(
+		{
+			label => 'Minimum length',
+			class => 'region_min_length',
+			min   => 1,
+			max   => $length,
+			step  => 1,
+			value => $length < 15 ? $length : 15
+		}
+	);
+	say q(</div>);
+	say q(<p class="comment">Every position in a region must meet the selected thresholds. )
+	  . q(Regions are reported using alignment coordinates.</p>);
+	say q(<div class="variation_region_overview"></div>);
+	say q(<p class="variation_region_status" role="status"></p>);
+	say q(<div class="variation_region_results scrollable"></div>);
+	say q(<p><button type="button" class="variation_region_download">)
+	  . q(<span class="fas fa-download" aria-hidden="true"></span> )
+	  . q(Download region statistics</button></p>);
+	say q(</section>);
+	return;
+}
+
+sub _print_region_threshold {
+	my ( $self, $options ) = @_;
+	my $hidden = $options->{'hidden'} ? ' hidden' : q();
+	say qq(<label class="variation_region_threshold"$hidden>);
+	say qq(<span>$options->{'label'}</span>);
+	say qq(<input type="number" class="$options->{'class'}" )
+	  . qq(min="$options->{'min'}" max="$options->{'max'}" )
+	  . qq(step="$options->{'step'}" value="$options->{'value'}">);
+	say q(</label>);
 	return;
 }
 
 sub _print_residue_map_controls {
 	my ( $self, $length ) = @_;
-
 	say q(<section class="locus_residue_map_section">);
 	say q(<h3>Residue variation map</h3>);
-
 	say q(<div class="locus_variation_controls">);
-
 	say q(<button type="button" class="variation_previous" )
 	  . q(aria-label="Previous alignment region">)
 	  . q(<span class="fas fa-chevron-left" aria-hidden="true"></span></button>);
-
 	say q(<label>Alignment position )
 	  . qq(<input type="number" class="variation_position" min="1" max="$length" value="1"></label>);
-
 	say q(<button type="button" class="variation_next" )
 	  . q(aria-label="Next alignment region">)
 	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></button>);
-
 	say q(<label>Window <select class="variation_map_width">);
 
 	foreach my $width (qw(25 50 100)) {
 		say qq(<option value="$width">$width positions</option>);
 	}
-
 	say q(</select></label>);
-
 	say q(<label><input type="checkbox" class="variation_labels" checked> Residue labels</label>);
 	say q(</div>);
-
 	say q(<div class="variation_legend"></div>);
 	say q(<div class="variation_region"></div>);
 	say q(<div class="variation_map"></div>);
 	say q(</section>);
-
 	return;
 }
 
 sub _print_selected_site_panel {
 	my ($self) = @_;
-
 	say q(<section class="variation_site_panel">);
 	say q(<h3 class="variation_site_heading">Selected position</h3>);
 	say q(<div class="variation_site_stats"></div>);
 	say q(<div class="variation_site_counts"></div>);
-
 	say q(<p><a class="variation_site_link" hidden>)
 	  . q(Explore allele and profile information )
 	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></a></p>);
-
 	say q(</section>);
-
 	return;
 }
-
 
 sub _format_variation_value {
 	my ( $value, $places ) = @_;
@@ -1370,11 +1507,38 @@ sub _print_translation_downloads {
 			rows     => $self->_get_translation_summary_rows($resources)
 		}
 	);
+	$self->_print_analysis_downloads( \@fasta_files, \@text_files );
+	return;
+}
+
+sub _print_variation_downloads {
+	my ( $self, $records, $sites, $data_type ) = @_;
+	return if !@$sites;
+	my $prefix      = BIGSdb::Utils::get_random();
+	my $fasta_files = $self->_get_variation_fasta_files( $prefix, $records, $sites, $data_type );
+	my $text_files  = [
+		{
+			filename => "${prefix}_positions.txt",
+			label    => 'Alignment position statistics',
+			rows     => $self->_get_variation_statistics_rows($sites)
+		},
+		{
+			filename => "${prefix}_residues.txt",
+			label    => 'Residue counts by position',
+			rows     => $self->_get_variation_residue_rows($sites)
+		}
+	];
+	$self->_print_analysis_downloads( $fasta_files, $text_files );
+	return;
+}
+
+sub _print_analysis_downloads {
+	my ( $self, $fasta_files, $text_files ) = @_;
 	my @buffer;
-	foreach my $file (@fasta_files) {
+	foreach my $file (@$fasta_files) {
 		next if !@{ $file->{'records'} };
 		next
-		  if !$self->_write_translation_fasta( $file->{'filename'}, $file->{'records'} );
+		  if !$self->_write_analysis_fasta( $file->{'filename'}, $file->{'records'} );
 		push @buffer,
 		  $self->get_file_output(
 			{
@@ -1383,7 +1547,7 @@ sub _print_translation_downloads {
 			}
 		  );
 	}
-	foreach my $file (@text_files) {
+	foreach my $file (@$text_files) {
 		next
 		  if !$self->_write_overview_file( $file->{'filename'}, $file->{'rows'} );
 		push @buffer,
@@ -1814,7 +1978,7 @@ sub _write_overview_file {
 	return 1;
 }
 
-sub _write_translation_fasta {
+sub _write_analysis_fasta {
 	my ( $self, $filename, $records ) = @_;
 	my $path = "$self->{'config'}->{'tmp_dir'}/$filename";
 	if ( !open( my $fh, '>:encoding(UTF-8)', $path ) ) {

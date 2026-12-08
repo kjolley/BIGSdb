@@ -3977,6 +3977,85 @@ button.plugin:hover {
 	}
 }
 
+
+.variation_region_finder {
+	border-top: 1px solid rgba(128, 128, 128, 0.25);
+	margin-top: 1.5em;
+	padding-top: 1em;
+}
+
+.variation_region_controls {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+	gap: 0.8em 1.2em;
+	margin: 1em 0;
+}
+
+.variation_region_threshold {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4em;
+	font-size: 0.9em;
+}
+
+.variation_region_threshold[hidden] {
+	display: none;
+}
+
+.variation_region_threshold input {
+	width: 7em;
+	font-variant-numeric: tabular-nums;
+}
+
+.variation_region_overview {
+	margin: 1.2em 0 0.5em;
+}
+
+.variation_region_overview svg {
+	display: block;
+	width: 100%;
+}
+
+.variation_region_track {
+	fill: currentColor;
+	fill-opacity: 0.09;
+}
+
+.variation_region_block {
+	cursor: pointer;
+	fill-opacity: 0.8;
+}
+
+.variation_region_block:hover,
+.variation_region_block:focus {
+	fill-opacity: 1;
+	stroke: currentColor;
+	stroke-width: 1.5;
+}
+
+.variation_region_axis {
+	font-size: 12px;
+	fill: currentColor;
+}
+
+.variation_region_status {
+	font-variant-numeric: tabular-nums;
+}
+
+.variation_region_results {
+	margin: 1em 0;
+}
+
+.variation_region_results td {
+	font-variant-numeric: tabular-nums;
+}
+
+.variation_region_download:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+
 .dropzone {
 	border: dashed 3px #666;
 	border-radius: 25px;

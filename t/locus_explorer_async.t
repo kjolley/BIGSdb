@@ -6,6 +6,7 @@ use Test::More;
 use CGI;
 use Log::Log4perl qw(:easy);
 use BIGSdb::Plugins::LocusExplorer;
+use BIGSdb::SequenceAnalysis qw(get_site_stats);
 Log::Log4perl->easy_init($OFF);
 {
 
@@ -377,5 +378,69 @@ subtest 'Safe variation JSON embedding' => sub {
 	unlike( $json, qr/&/x, 'No literal ampersand' );
 	is_deeply( JSON::decode_json($json), $data, 'Original JSON data preserved' );
 };
-## use critic
+subtest 'Variation statistics download rows' => sub {
+	my $plugin = make_plugin();
+	my $sites  = [
+		{
+			position       => 1,
+			consensus      => 'A',
+			sequence_count => 4,
+			valid_count    => 4,
+			coverage       => 1,
+			conservation   => 0.75,
+			entropy        => 0.811278,
+			diversity      => 0.5
+		},
+		{
+			position        => 2,
+			sequence_count  => 4,
+			valid_count     => 0,
+			coverage        => 0,
+			ambiguous_count => 4
+		}
+	];
+	my $rows = $plugin->_get_variation_statistics_rows($sites);
+	is( scalar @$rows,          3,    'Header and both alignment positions' );
+	is( scalar @{ $rows->[0] }, 14,   'Fourteen statistics columns' );
+	is( $rows->[1]->[0],        1,    'First alignment position' );
+	is( $rows->[1]->[8],        0.75, 'Conservation preserved' );
+	ok( !defined $rows->[2]->[9], 'Undefined entropy preserved' );
+};
+subtest 'Variation residue count download rows' => sub {
+	my $plugin = make_plugin();
+	my $sites  = [
+		{
+			position => 1,
+			counts   => { A => 3, G => 1 }
+		},
+		{
+			position => 2,
+			counts   => { A => 2, N => 1, '-' => 1 }
+		}
+	];
+	is_deeply(
+		$plugin->_get_variation_residue_rows($sites),
+		[ [ 'Alignment position', '-', 'A', 'G', 'N' ], [ 1, 0, 3, 1, 0 ], [ 2, 1, 2, 0, 1 ] ],
+		'All observed residues represented with zero-filled counts'
+	);
+};
+subtest 'Variation FASTA downloads' => sub {
+	my $plugin = make_plugin();
+	my $records =
+	  [ { id => '1', sequence => 'ACGT' }, { id => '2', sequence => 'GTGT' }, { id => '3', sequence => 'ACGT' } ];
+	my $sites = get_site_stats($records);
+	my $files = $plugin->_get_variation_fasta_files( 'test', $records, $sites, 'DNA' );
+	is( scalar @$files, 3, 'Three nucleotide FASTA downloads' );
+	is_deeply( $files->[0]->{'records'}, $records, 'Complete alignment preserved' );
+	is( $files->[1]->{'records'}->[0]->{'sequence'}, 'ACGT', 'Majority consensus' );
+	is( $files->[2]->{'records'}->[0]->{'sequence'}, 'RYGT', 'IUPAC consensus' );
+};
+subtest 'Peptide FASTA downloads' => sub {
+	my $plugin  = make_plugin();
+	my $records = [ { id => '1', sequence => 'MKA' }, { id => '2', sequence => 'MKV' } ];
+	my $sites   = get_site_stats( $records, { data_type => 'peptide' } );
+	my $files   = $plugin->_get_variation_fasta_files( 'test', $records, $sites, 'peptide' );
+	is( scalar @$files,                              2,     'No IUPAC download for peptides' );
+	is( $files->[1]->{'records'}->[0]->{'sequence'}, 'MKA', 'Deterministic peptide consensus' );
+};
 done_testing;

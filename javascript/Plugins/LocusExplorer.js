@@ -159,6 +159,116 @@ var BIGSdbLocusExplorer = (function() {
 		});
 	}
 
+
+	function qualifiesForRegion(site, options) {
+		if (!site.valid_count) {
+			return false;
+		}
+
+		if (site.coverage < options.minCoverage ||
+			site.gap_proportion > options.maxGaps) {
+			return false;
+		}
+
+		const metric = options.type === 'conserved'
+			? 'conservation'
+			: 'entropy';
+
+		const threshold = options.type === 'conserved'
+			? options.minConservation
+			: options.minEntropy;
+
+		const value = site[metric];
+
+		return value !== null &&
+			value !== undefined &&
+			Number.isFinite(Number(value)) &&
+			value >= threshold;
+	}
+
+	function findRegions(sites, options) {
+		const regions = [];
+		let start = null;
+
+		function finish(end) {
+			if (start === null) {
+				return;
+			}
+
+			const length = end - start + 1;
+
+			if (length >= options.minLength) {
+				regions.push(
+					summariseRegion(sites.slice(start, end + 1))
+				);
+			}
+
+			start = null;
+		}
+
+		sites.forEach(function(site, index) {
+			if (qualifiesForRegion(site, options)) {
+				if (start === null) {
+					start = index;
+				}
+			} else {
+				finish(index - 1);
+			}
+		});
+
+		finish(sites.length - 1);
+
+		return regions;
+	}
+
+
+	function summariseRegion(sites) {
+		const region = {
+			start: sites[0].position,
+			end: sites[sites.length - 1].position,
+			length: sites.length,
+			minConservation: 1,
+			minCoverage: 1,
+			maxGaps: 0,
+			minEntropy: Infinity,
+			meanEntropy: 0,
+			meanConservation: 0,
+			consensus: ''
+		};
+
+		sites.forEach(function(site) {
+			region.minConservation = Math.min(
+				region.minConservation,
+				site.conservation
+			);
+
+			region.minCoverage = Math.min(
+				region.minCoverage,
+				site.coverage
+			);
+
+			region.maxGaps = Math.max(
+				region.maxGaps,
+				site.gap_proportion
+			);
+
+			region.minEntropy = Math.min(
+				region.minEntropy,
+				site.entropy
+			);
+
+			region.meanEntropy += site.entropy;
+			region.meanConservation += site.conservation;
+			region.consensus += site.consensus;
+		});
+
+		region.meanEntropy /= sites.length;
+		region.meanConservation /= sites.length;
+
+		return region;
+	}
+
+
 	function Landscape(root) {
 		this.root = root;
 		this.$root = $(root);
@@ -177,7 +287,413 @@ var BIGSdbLocusExplorer = (function() {
 		this.renderLegend();
 		this.renderChart();
 		this.selectPosition(1);
+		this.initialiseRegionFinder();
 	}
+
+
+	Landscape.prototype.initialiseRegionFinder = function() {
+		const self = this;
+
+		const $finder = this.$root.find(
+			'.variation_region_finder'
+		);
+
+		if (!$finder.length) {
+			return;
+		}
+
+		this.regions = [];
+
+		$finder.find('.variation_region_type').on(
+			'change',
+			function() {
+				const conserved = this.value === 'conserved';
+
+				$finder.find('.region_min_conservation')
+					.closest('label')
+					.prop('hidden', !conserved);
+
+				$finder.find('.region_min_entropy')
+					.closest('label')
+					.prop('hidden', conserved);
+
+				$finder.find('.region_min_length').val(
+					Math.min(
+						conserved ? 15 : 5,
+						self.sites.length
+					)
+				);
+
+				self.updateRegions();
+			}
+		);
+
+		$finder.find('input').on('change', function() {
+			self.updateRegions();
+		});
+
+		$finder.find('.variation_region_download').on(
+			'click',
+			function() {
+				self.downloadRegions();
+			}
+		);
+
+		this.updateRegions();
+	};
+
+	Landscape.prototype.getRegionOptions = function() {
+		const $finder = this.$root.find(
+			'.variation_region_finder'
+		);
+
+		const inputs = $finder.find('input').get();
+
+		const valid = inputs.every(function(input) {
+			return input.checkValidity() &&
+				input.value !== '';
+		});
+
+		if (!valid) {
+			return null;
+		}
+
+		function value(selector) {
+			return Number($finder.find(selector).val());
+		}
+
+		return {
+			type: $finder.find('.variation_region_type').val(),
+			minConservation: value('.region_min_conservation') / 100,
+			minEntropy: value('.region_min_entropy'),
+			minCoverage: value('.region_min_coverage') / 100,
+			maxGaps: value('.region_max_gaps') / 100,
+			minLength: value('.region_min_length')
+		};
+	};
+
+
+	Landscape.prototype.updateRegions = function() {
+		const options = this.getRegionOptions();
+
+		if (!options) {
+			this.regions = [];
+
+			this.$root.find('.variation_region_status').text(
+				'Please enter valid region thresholds.'
+			);
+
+			this.$root.find(
+				'.variation_region_results, .variation_region_overview'
+			).empty();
+
+			this.$root.find('.variation_region_download')
+				.prop('disabled', true);
+
+			return;
+		}
+
+		this.regionOptions = options;
+		this.regions = findRegions(this.sites, options);
+
+		const totalLength = this.regions.reduce(
+			function(total, region) {
+				return total + region.length;
+			},
+			0
+		);
+
+		const percentage = 100 * totalLength /
+			this.sites.length;
+
+		this.$root.find('.variation_region_status').text(
+			this.regions.length + ' qualifying region(s), covering ' +
+			totalLength + ' alignment positions (' +
+			format(percentage, 2) + '%).'
+		);
+
+		this.$root.find('.variation_region_download')
+			.prop('disabled', !this.regions.length);
+
+		this.renderRegionOverview();
+		this.renderRegionTable();
+	};
+
+
+	Landscape.prototype.renderRegionOverview = function() {
+		const self = this;
+		const width = 1000;
+		const length = this.sites.length;
+
+		const colour = this.regionOptions.type === 'conserved'
+			? '#38956d'
+			: '#c28b30';
+
+		const svg = svgElement('svg', {
+			viewBox: '0 0 1000 44',
+			width: '100%',
+			role: 'group',
+			'aria-label': 'Distribution of qualifying regions'
+		});
+
+		svg.appendChild(svgElement('rect', {
+			x: 0,
+			y: 5,
+			width: width,
+			height: 20,
+			rx: 3,
+			class: 'variation_region_track'
+		}));
+
+		this.regions.forEach(function(region) {
+			const x = (region.start - 1) / length * width;
+			const regionWidth = region.length / length * width;
+
+			const rect = svgElement('rect', {
+				x: x,
+				y: 5,
+				width: regionWidth,
+				height: 20,
+				fill: colour,
+				rx: 1,
+				tabindex: '0',
+				role: 'button',
+				class: 'variation_region_block',
+				'aria-label': 'View region ' +
+					region.start + ' to ' + region.end
+			});
+
+			rect.appendChild(svgElement('title', {},
+				'Positions ' + region.start + '\u2013' +
+				region.end + ' (' + region.length + ' positions)'
+			));
+
+			rect.addEventListener('click', function() {
+				self.selectRegion(region);
+			});
+
+			rect.addEventListener('keydown', function(event) {
+				if (event.key === 'Enter' || event.key === ' ') {
+					event.preventDefault();
+					self.selectRegion(region);
+				}
+			});
+
+			svg.appendChild(rect);
+		});
+
+		svg.appendChild(svgElement('text', {
+			x: 0,
+			y: 40,
+			class: 'variation_region_axis'
+		}, '1'));
+
+		svg.appendChild(svgElement('text', {
+			x: width,
+			y: 40,
+			'text-anchor': 'end',
+			class: 'variation_region_axis'
+		}, length));
+
+		this.$root.find('.variation_region_overview')
+			.empty()
+			.append(svg);
+	};
+
+
+	Landscape.prototype.renderRegionTable = function() {
+		const self = this;
+
+		const $results = this.$root.find(
+			'.variation_region_results'
+		).empty();
+
+		if (!this.regions.length) {
+			$('<p>').text(
+				'No regions meet the selected thresholds.'
+			).appendTo($results);
+
+			return;
+		}
+
+		const conserved = this.regionOptions.type === 'conserved';
+
+		const $table = $('<table>', {
+			class: 'resultstable tablesorter'
+		});
+
+		const $head = $('<tr>').appendTo(
+			$('<thead>').appendTo($table)
+		);
+
+		const headings = [
+			'Start',
+			'End',
+			'Length',
+			conserved ? 'Min. conservation (%)' : 'Min. entropy (bits)',
+			'Min. coverage (%)',
+			'Max. gaps (%)',
+			'Mean entropy (bits)',
+			'View'
+		];
+
+		headings.forEach(function(heading) {
+			$('<th>').text(heading).appendTo($head);
+		});
+
+		const $body = $('<tbody>').appendTo($table);
+
+		this.regions.forEach(function(region, index) {
+			const $row = $('<tr>', {
+				class: index % 2 ? 'td2' : 'td1'
+			});
+
+			const values = [
+				region.start,
+				region.end,
+				region.length,
+				conserved
+					? format(region.minConservation * 100, 2)
+					: format(region.minEntropy, 3),
+				format(region.minCoverage * 100, 2),
+				format(region.maxGaps * 100, 2),
+				format(region.meanEntropy, 3)
+			];
+
+			values.forEach(function(value) {
+				$('<td>').text(value).appendTo($row);
+			});
+
+			const $button = $('<button>', {
+				type: 'button',
+				title: 'View alignment region',
+				'aria-label': 'View positions ' +
+					region.start + ' to ' + region.end
+			}).text('View');
+
+			$button.on('click', function() {
+				self.selectRegion(region);
+			});
+
+			$('<td>').append($button).appendTo($row);
+
+			$body.append($row);
+		});
+
+		$results.append($table);
+
+		$table.tablesorter({
+			headers: {
+				7: { sorter: false }
+			}
+		});
+	};
+
+
+	Landscape.prototype.selectRegion = function(region) {
+		const centre = Math.round(
+			(region.start + region.end) / 2
+		);
+
+		if (this.chart && this.sites.length > 1) {
+			const start = Math.max(1, region.start - 1);
+			const end = Math.min(
+				this.sites.length,
+				region.end + 1
+			);
+
+			if (end > start) {
+				this.chart.zoom([start, end]);
+			}
+		}
+
+		this.selectPosition(centre);
+
+		const chart = this.$root.find('.variation_chart')[0];
+
+		if (chart) {
+			chart.scrollIntoView({
+				block: 'nearest'
+			});
+		}
+	};
+	
+
+	Landscape.prototype.downloadRegions = function() {
+		if (!this.regions.length || !this.regionOptions) {
+			return;
+		}
+
+		const options = this.regionOptions;
+
+		const headings = [
+			'Region type',
+			'Start',
+			'End',
+			'Length',
+			'Minimum conservation',
+			'Mean conservation',
+			'Minimum coverage',
+			'Maximum gap proportion',
+			'Minimum entropy',
+			'Mean entropy',
+			'Consensus',
+			'Conservation threshold',
+			'Entropy threshold',
+			'Coverage threshold',
+			'Gap threshold',
+			'Minimum region length'
+		];
+
+		const rows = [headings.join('\t')];
+
+		this.regions.forEach(function(region) {
+			rows.push([
+				options.type,
+				region.start,
+				region.end,
+				region.length,
+				format(region.minConservation, 6),
+				format(region.meanConservation, 6),
+				format(region.minCoverage, 6),
+				format(region.maxGaps, 6),
+				format(region.minEntropy, 6),
+				format(region.meanEntropy, 6),
+				region.consensus,
+				options.type === 'conserved'
+					? options.minConservation
+					: '',
+				options.type === 'variable'
+					? options.minEntropy
+					: '',
+				options.minCoverage,
+				options.maxGaps,
+				options.minLength
+			].join('\t'));
+		});
+
+		const blob = new Blob(
+			[rows.join('\n') + '\n'],
+			{ type: 'text/plain;charset=utf-8' }
+		);
+
+		const url = URL.createObjectURL(blob);
+
+		const link = document.createElement('a');
+
+		link.href = url;
+		link.download = 'locus_' + options.type + '_regions.txt';
+
+		document.body.appendChild(link);
+		link.click();
+		link.remove();
+
+		setTimeout(function() {
+			URL.revokeObjectURL(url);
+		}, 1000);
+	};
+
+
 
 	Landscape.prototype.bindControls = function() {
 		const self = this;
