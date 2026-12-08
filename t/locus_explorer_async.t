@@ -44,6 +44,14 @@ Log::Log4perl->easy_init($OFF);
 	sub get_locus_list {
 		return ( ['test_locus'], {} );
 	}
+
+	sub get_locus_info {
+		my ($self) = @_;
+		return {
+			allele_id_format => $self->{'allele_id_format'} // 'integer',
+			data_type        => 'DNA'
+		};
+	}
 }
 {
 
@@ -118,6 +126,43 @@ sub make_reusable_plugin {
 		alignment  => [ { id => '1', sequence => 'ACGT' }, { id => '2', sequence => 'A-GT' } ],
 		site_stats => [ { position => 1 }, { position => 2 }, { position => 3 }, { position => 4 } ]
 	};
+	return $plugin;
+}
+
+sub make_inspection_plugin {
+	my ($operation) = @_;
+	my $plugin      = make_reusable_plugin('finished');
+	my $job_id      = 'BIGSdb_12345';
+	my $manager     = $plugin->{'jobManager'};
+	my $params      = $manager->{'params'}->{$job_id};
+	$params->{'data_type'} = 'DNA';
+	$params->{'operation'} = $operation;
+	if ( $operation eq 'translate' ) {
+		$manager->{'data'}->{$job_id}->{'alignment'} = [
+			{
+				id         => 'protein_1',
+				sequence   => 'MKA',
+				weight     => 3,
+				allele_ids => [ '1', '10', '2' ]
+			},
+			{
+				id         => 'protein_2',
+				sequence   => 'MKV',
+				weight     => 1,
+				allele_ids => ['3']
+			}
+		];
+	} else {
+		$manager->{'data'}->{$job_id}->{'alignment'} =
+		  [ { id => '10', sequence => 'ACGT' }, { id => '2', sequence => 'A-GT' }, { id => '1', sequence => 'AGGT' } ];
+	}
+	$plugin->{'cgi'} = CGI->new(
+		{
+			locus     => 'test_locus',
+			job_id    => $job_id,
+			operation => $operation
+		}
+	);
 	return $plugin;
 }
 subtest 'Reuse completed alignment' => sub {
@@ -519,5 +564,199 @@ subtest 'Empty protein variation downloads' => sub {
 	);
 	is_deeply( \@fasta_files, [], 'No empty consensus files' );
 	is_deeply( \@text_files,  [], 'No empty statistics files' );
+};
+subtest 'Inspection alignment resource' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	ok( $resource, 'Authorised resource retrieved' );
+	is( $resource->{'operation'},           'align', 'Correct operation' );
+	is( $resource->{'data_type'},           'DNA',   'Correct alignment type' );
+	is( scalar @{ $resource->{'records'} }, 3,       'Three records' );
+};
+subtest 'Inspection protein resource' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	ok( $resource, 'Authorised protein resource retrieved' );
+	is( $resource->{'operation'}, 'translate', 'Translation operation' );
+	is( $resource->{'data_type'}, 'peptide',   'Protein alignment type' );
+	ok( !$plugin->_get_site_explorer_records('test_locus'), 'Legacy Site Explorer rejects translated alignment' );
+	$plugin->{'cgi'}->param( operation => 'align' );
+	ok( !$plugin->_get_inspection_resource, 'Incorrect expected operation rejected' );
+};
+subtest 'Inspection resource authorisation' => sub {
+	my $plugin = make_inspection_plugin('align');
+	$plugin->{'analysis_owner'}->{'username'} = 'other_user';
+	ok( !$plugin->_get_inspection_resource, 'Different owner rejected' );
+	$plugin->{'analysis_owner'}->{'username'} = 'test_user';
+	$plugin->{'cgi'}->param( locus => 'other_locus' );
+	ok( !$plugin->_get_inspection_resource, 'Inaccessible locus rejected' );
+	$plugin->{'cgi'}->param( locus       => 'test_locus' );
+	$plugin->{'cgi'}->param( resource_id => 'a' x 64 );
+	ok( !$plugin->_get_inspection_resource, 'Ambiguous resource identifiers rejected' );
+};
+subtest 'Allele site membership' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( pos     => 1 );
+	$q->param( residue => 'A' );
+	my $result = $plugin->_get_site_members($resource);
+	is( $result->{'status'}, 'ok', 'Successful inspection' );
+	is( $result->{'total'},  3,    'Three matching alleles' );
+	is_deeply( $result->{'allele_ids'}, [ '1', '2', '10' ], 'Alleles sorted numerically' );
+	$q->param( offset => 1 );
+	$q->param( limit  => 1 );
+	$result = $plugin->_get_site_members($resource);
+	is_deeply( $result->{'allele_ids'}, ['2'], 'Requested page returned' );
+	is( $result->{'total'}, 3, 'Total independent of pagination' );
+	$q->param( offset => 10 );
+	$result = $plugin->_get_site_members($resource);
+	is_deeply( $result->{'allele_ids'}, [], 'Offset beyond end returns empty page' );
+};
+subtest 'Gap site membership' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	$plugin->{'cgi'}->param( pos     => 2 );
+	$plugin->{'cgi'}->param( residue => '-' );
+	my $result = $plugin->_get_site_members($resource);
+	is( $result->{'total'}, 1, 'One matching gap' );
+	is_deeply( $result->{'allele_ids'}, ['2'], 'Correct allele containing gap' );
+};
+subtest 'Non-integer site membership identifiers' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	$plugin->{'datastore'}->{'allele_id_format'} = 'text';
+	$resource->{'records'} = [ { id => 'allele-B', sequence => 'ACGT' }, { id => 'allele-A', sequence => 'ACGT' } ];
+	$plugin->{'cgi'}->param( pos     => 1 );
+	$plugin->{'cgi'}->param( residue => 'A' );
+	my $result = $plugin->_get_site_members($resource);
+	is_deeply( $result->{'allele_ids'}, [ 'allele-A', 'allele-B' ], 'Non-integer identifiers preserved and sorted' );
+};
+subtest 'Protein site membership' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	$plugin->{'cgi'}->param( pos     => 1 );
+	$plugin->{'cgi'}->param( residue => 'M' );
+	my $result = $plugin->_get_site_members($resource);
+	is( $result->{'protein_count'}, 2, 'Two distinct proteins' );
+	is( $result->{'allele_count'},  4, 'Four nucleotide alleles' );
+	is( $result->{'total'},         2, 'Pagination based on proteins' );
+	is_deeply(
+		$result->{'groups'},
+		[ { id => 'protein_1', allele_count => 3 }, { id => 'protein_2', allele_count => 1 } ],
+		'Correct group membership counts'
+	);
+	$plugin->{'cgi'}->param( pos     => 3 );
+	$plugin->{'cgi'}->param( residue => 'V' );
+	$result = $plugin->_get_site_members($resource);
+	is( $result->{'protein_count'}, 1, 'One matching protein' );
+	is( $result->{'allele_count'},  1, 'One matching allele' );
+};
+subtest 'Protein group allele membership' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	$plugin->{'cgi'}->param( group_id => 'protein_1' );
+	my $result = $plugin->_get_protein_members($resource);
+	is( $result->{'total'}, 3, 'Three constituent alleles' );
+	is_deeply( $result->{'allele_ids'}, [ '1', '2', '10' ], 'Constituent allele identifiers sorted' );
+	$plugin->{'cgi'}->param( group_id => 'protein_999' );
+	ok( !$plugin->_get_protein_members($resource), 'Unknown protein group rejected' );
+};
+subtest 'Invalid site inspection parameters' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( residue => 'A' );
+	foreach my $pos ( 0, -1, 5, 'invalid', 1.5 ) {
+		$q->param( pos => $pos );
+		ok( !$plugin->_get_site_members($resource), "Invalid position $pos rejected" );
+	}
+	$q->param( pos => 1 );
+	foreach my $residue ( 'AA', '<', q() ) {
+		$q->param( residue => $residue );
+		ok( !$plugin->_get_site_members($resource), 'Invalid residue rejected' );
+	}
+	$q->param( residue => 'A' );
+	$q->param( limit   => 201 );
+	ok( !$plugin->_get_site_members($resource), 'Excessive page size rejected' );
+	$q->param( limit  => 50 );
+	$q->param( offset => -1 );
+	ok( !$plugin->_get_site_members($resource), 'Negative offset rejected' );
+};
+subtest 'Alignment sequence window' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( start => 2 );
+	$q->param( width => 2 );
+	$q->param( limit => 2 );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'start'},            2, 'Correct start' );
+	is( $result->{'end'},              3, 'Correct end' );
+	is( $result->{'alignment_length'}, 4, 'Full alignment length' );
+	is( $result->{'total_records'},    3, 'Three alignment records' );
+	is_deeply(
+		$result->{'records'},
+		[ { id => '10', sequence => 'CG' }, { id => '2', sequence => '-G' } ],
+		'Correct sequence fragments'
+	);
+	$q->param( start => 4 );
+	$q->param( width => 50 );
+	$result = $plugin->_get_sequence_window($resource);
+	is( $result->{'end'},                        4,   'Window truncated at alignment end' );
+	is( $result->{'width'},                      1,   'Actual window width returned' );
+	is( $result->{'records'}->[0]->{'sequence'}, 'T', 'Final residue returned' );
+};
+subtest 'Site-filtered sequence window' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( pos     => 2 );
+	$q->param( residue => '-' );
+	$q->param( start   => 3 );
+	$q->param( width   => 2 );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'total_records'}, 1, 'One matching record' );
+	is_deeply(
+		$result->{'records'},
+		[ { id => '2', sequence => 'GT' } ],
+		'Filter position independent of displayed window'
+	);
+};
+subtest 'Protein sequence window' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	$plugin->{'cgi'}->param( start => 2 );
+	$plugin->{'cgi'}->param( width => 2 );
+	my $result = $plugin->_get_sequence_window($resource);
+	is_deeply(
+		$result->{'records'},
+		[
+			{
+				id           => 'protein_1',
+				sequence     => 'KA',
+				allele_count => 3
+			},
+			{
+				id           => 'protein_2',
+				sequence     => 'KV',
+				allele_count => 1
+			}
+		],
+		'Protein fragments include allele membership counts'
+	);
+};
+subtest 'Invalid sequence window parameters' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( start => 5 );
+	ok( !$plugin->_get_sequence_window($resource), 'Start beyond alignment rejected' );
+	$q->param( start => 1 );
+	$q->param( width => 201 );
+	ok( !$plugin->_get_sequence_window($resource), 'Excessive window width rejected' );
+	$q->param( width => 50 );
+	$q->param( limit => 101 );
+	ok( !$plugin->_get_sequence_window($resource), 'Excessive row count rejected' );
 };
 done_testing;

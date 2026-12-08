@@ -41,6 +41,12 @@ use Bio::SeqIO;
 use constant MAX_SEQUENCES              => 5000;
 use constant MAX_DISPLAY_PROTEIN_GROUPS => 100;
 use constant MAX_DISPLAY_ALIGNMENT_ROWS => 20;
+use constant DEFAULT_INSPECTION_LIMIT   => 50;
+use constant MAX_INSPECTION_LIMIT       => 200;
+use constant DEFAULT_SEQUENCE_ROWS      => 25;
+use constant MAX_SEQUENCE_ROWS          => 100;
+use constant DEFAULT_SEQUENCE_WIDTH     => 50;
+use constant MAX_SEQUENCE_WIDTH         => 200;
 use constant STYLESHEET                 => 'https://pubmlst.org/css/bigsdb.min.css';
 
 sub get_attributes {
@@ -76,7 +82,9 @@ sub get_attributes {
 sub get_initiation_values {
 	my ($self) = @_;
 	my $function = $self->{'cgi'}->param('function') // q();
-	if ( $function eq 'analysisStatus' ) {
+	if (   $function eq 'analysisStatus'
+		|| $self->_is_inspection_function($function) )
+	{
 		return {
 			type    => 'json',
 			noCache => 1
@@ -340,6 +348,10 @@ sub run {
 	}
 	if ( $function eq 'analysisResults' ) {
 		$self->_analysis_results;
+		return;
+	}
+	if ( $self->_is_inspection_function($function) ) {
+		$self->_sequence_inspection($function);
 		return;
 	}
 	my $set_id = $self->get_set_id;
@@ -2923,6 +2935,7 @@ sub requires_analysis_session {
 	return if $function eq 'analysisStatus';
 	return if $function eq 'analysisResults';
 	return if $function eq 'siteExplorer';
+	return if $self->_is_inspection_function($function);
 	return 1;
 }
 
@@ -2990,25 +3003,293 @@ sub _get_local_alignment_resource {
 
 sub _get_alignment_resource {
 	my ( $self, $options ) = @_;
-	my $locus = $options->{'locus'};
+	my $locus     = $options->{'locus'};
+	my $operation = $options->{'operation'} // 'align';
 	return if !defined $locus;
+	return if $operation ne 'align' && $operation ne 'translate';
 	if ( defined $options->{'job_id'} ) {
 		return if defined $options->{'resource_id'};
-		my $job_id = $options->{'job_id'};
-		my $task   = $self->_get_authorised_alignment_job($job_id);
-		return if !$task;
-		return if $task->{'job'}->{'status'} ne 'finished';
-		return if ( $task->{'params'}->{'operation'} // 'align' ) ne 'align';
-		return if $task->{'params'}->{'locus'} ne $locus;
-		my $records = $self->{'jobManager'}->get_job_data( $job_id, 'alignment' );
-		return if ref $records ne 'ARRAY';
-		return if !@$records;
-		return {
-			locus     => $locus,
-			data_type => $task->{'params'}->{'data_type'},
-			records   => $records
-		};
+		return $self->_get_job_alignment_resource($options);
 	}
-	return $self->_get_local_alignment_resource( $options->{'resource_id'}, $locus );
+	return if $operation ne 'align';
+	my $resource = $self->_get_local_alignment_resource( $options->{'resource_id'}, $locus );
+	return if !$resource;
+	return { %$resource, operation => 'align' };
+}
+
+sub _get_job_alignment_resource {
+	my ( $self, $options ) = @_;
+	my $job_id    = $options->{'job_id'};
+	my $operation = $options->{'operation'} // 'align';
+	return if !$self->{'jobManager'};
+	my $task = $self->_get_authorised_alignment_job($job_id);
+	return if !$task;
+	return if $task->{'job'}->{'status'} ne 'finished';
+	return if $task->{'params'}->{'locus'} ne $options->{'locus'};
+	return if ( $task->{'params'}->{'operation'} // 'align' ) ne $operation;
+	my $records = $self->{'jobManager'}->get_job_data( $job_id, 'alignment' );
+	return if ref $records ne 'ARRAY';
+	return if !@$records;
+	return {
+		locus     => $options->{'locus'},
+		operation => $operation,
+		data_type => $operation eq 'translate'
+		? 'peptide'
+		: $task->{'params'}->{'data_type'},
+		records => $records
+	};
+}
+
+sub _is_inspection_function {
+	my ( $self, $function ) = @_;
+	return scalar grep { $_ eq $function } qw(siteMembers proteinMembers sequenceWindow);
+}
+
+sub _sequence_inspection {
+	my ( $self, $function ) = @_;
+	my $resource = $self->_get_inspection_resource;
+	if ( !$resource ) {
+		say encode_json(
+			{
+				status  => 'unavailable',
+				message => 'The alignment is unavailable or has expired.'
+			}
+		);
+		return;
+	}
+	my %handlers = (
+		siteMembers    => sub { $self->_get_site_members($resource) },
+		proteinMembers => sub { $self->_get_protein_members($resource) },
+		sequenceWindow => sub { $self->_get_sequence_window($resource) }
+	);
+	my $handler  = $handlers{$function};
+	my $response = $handler ? $handler->() : undef;
+	$response //= {
+		status  => 'invalid',
+		message => 'Invalid sequence inspection request.'
+	};
+	say encode_json($response);
+	return;
+}
+
+sub _get_inspection_resource {
+	my ($self) = @_;
+	my $q = $self->{'cgi'};
+	return if !defined scalar $q->param('locus');
+	my ( $display_loci, undef ) = $self->{'datastore'}->get_locus_list(
+		{
+			set_id                 => scalar $self->get_set_id,
+			no_list_by_common_name => 1
+		}
+	);
+	return if !@$display_loci;
+	my $locus = $self->_get_selected_locus($display_loci);
+	return if !defined $locus;
+	return $self->_get_alignment_resource(
+		{
+			locus       => $locus,
+			job_id      => scalar $q->param('job_id'),
+			resource_id => scalar $q->param('resource_id'),
+			operation   => scalar $q->param('operation') // 'align'
+		}
+	);
+}
+
+sub _get_inspection_pagination {
+	my ( $self, $default_limit, $max_limit ) = @_;
+	my $q      = $self->{'cgi'};
+	my $offset = $q->param('offset') // 0;
+	my $limit  = $q->param('limit')  // $default_limit;
+	return if !BIGSdb::Utils::is_int($offset);
+	return if !BIGSdb::Utils::is_int($limit);
+	return if $offset < 0;
+	return if $limit < 1 || $limit > $max_limit;
+	return {
+		offset => 0 + $offset,
+		limit  => 0 + $limit
+	};
+}
+
+sub _paginate_inspection_records {
+	my ( $self, $records, $pagination ) = @_;
+	my $offset = $pagination->{'offset'};
+	my $limit  = $pagination->{'limit'};
+	my $total  = scalar @$records;
+	return [] if $offset >= $total;
+	my $end = $offset + $limit - 1;
+	$end = $total - 1 if $end >= $total;
+	return [ @$records[ $offset .. $end ] ];
+}
+
+sub _get_inspection_site {
+	my ( $self, $resource ) = @_;
+	my $q       = $self->{'cgi'};
+	my $pos     = $q->param('pos');
+	my $residue = $q->param('residue');
+	return if !defined $pos;
+	return if !BIGSdb::Utils::is_int($pos);
+	return if $pos < 1;
+	my $length = length $resource->{'records'}->[0]->{'sequence'};
+	return if $pos > $length;
+	return if !defined $residue;
+	return if $residue !~ /\A[A-Za-z*-]\z/x;
+	return {
+		position => 0 + $pos,
+		residue  => uc $residue
+	};
+}
+
+sub _get_inspection_window {
+	my ( $self, $resource ) = @_;
+	my $q     = $self->{'cgi'};
+	my $start = $q->param('start') // 1;
+	my $width = $q->param('width') // DEFAULT_SEQUENCE_WIDTH;
+	return if !BIGSdb::Utils::is_int($start);
+	return if !BIGSdb::Utils::is_int($width);
+	return if $start < 1;
+	return if $width < 1 || $width > MAX_SEQUENCE_WIDTH;
+	my $length = length $resource->{'records'}->[0]->{'sequence'};
+	return if $start > $length;
+	my $end = $start + $width - 1;
+	$end = $length if $end > $length;
+	return {
+		start            => 0 + $start,
+		end              => $end,
+		width            => $end - $start + 1,
+		alignment_length => $length
+	};
+}
+
+sub _get_inspection_window_records {
+	my ( $self, $resource ) = @_;
+	my $q       = $self->{'cgi'};
+	my $pos     = $q->param('pos');
+	my $residue = $q->param('residue');
+	if ( !defined $pos && !defined $residue ) {
+		return $resource->{'records'};
+	}
+	my $site = $self->_get_inspection_site($resource);
+	return if !$site;
+	return $self->_get_records_at_site( $resource->{'records'}, $site );
+}
+
+sub _get_sequence_window {
+	my ( $self, $resource ) = @_;
+	my $window = $self->_get_inspection_window($resource);
+	return if !$window;
+	my $pagination = $self->_get_inspection_pagination( DEFAULT_SEQUENCE_ROWS, MAX_SEQUENCE_ROWS );
+	return if !$pagination;
+	my $records = $self->_get_inspection_window_records($resource);
+	return if !defined $records;
+	my $page = $self->_paginate_inspection_records( $records, $pagination );
+	my @fragments;
+
+	foreach my $record (@$page) {
+		my $fragment = {
+			id       => "$record->{'id'}",
+			sequence => substr( $record->{'sequence'}, $window->{'start'} - 1, $window->{'width'} )
+		};
+		if ( $resource->{'operation'} eq 'translate' ) {
+			$fragment->{'allele_count'} =
+			  scalar @{ $record->{'allele_ids'} };
+		}
+		push @fragments, $fragment;
+	}
+	return {
+		status        => 'ok',
+		operation     => $resource->{'operation'},
+		data_type     => $resource->{'data_type'},
+		total_records => scalar @$records,
+		%$window,
+		%$pagination,
+		records => \@fragments
+	};
+}
+
+sub _get_records_at_site {
+	my ( $self, $records, $site ) = @_;
+	my $offset   = $site->{'position'} - 1;
+	my $residue  = $site->{'residue'};
+	my @matching = grep { uc substr( $_->{'sequence'}, $offset, 1 ) eq $residue } @$records;
+	return \@matching;
+}
+
+sub _get_site_members {
+	my ( $self, $resource ) = @_;
+	my $site = $self->_get_inspection_site($resource);
+	return if !$site;
+	my $pagination = $self->_get_inspection_pagination( DEFAULT_INSPECTION_LIMIT, MAX_INSPECTION_LIMIT );
+	return if !$pagination;
+	my $matching = $self->_get_records_at_site( $resource->{'records'}, $site );
+	my $response = {
+		status    => 'ok',
+		operation => $resource->{'operation'},
+		position  => $site->{'position'},
+		residue   => $site->{'residue'},
+		total     => scalar @$matching,
+		%$pagination
+	};
+	if ( $resource->{'operation'} eq 'translate' ) {
+		$self->_add_protein_site_members( $response, $matching, $pagination );
+		return $response;
+	}
+	$self->_add_allele_site_members( $response, $resource, $matching, $pagination );
+	return $response;
+}
+
+sub _add_allele_site_members {
+	my ( $self, $response, $resource, $matching, $pagination ) = @_;
+	my $locus_info =
+	  $self->{'datastore'}->get_locus_info( $resource->{'locus'} );
+	my @ids = map { "$_->{'id'}" } @$matching;
+	@ids =
+	  $locus_info->{'allele_id_format'} eq 'integer'
+	  ? sort { $a <=> $b } @ids
+	  : sort @ids;
+	$response->{'allele_count'} = scalar @ids;
+	$response->{'allele_ids'}   = $self->_paginate_inspection_records( \@ids, $pagination );
+	return;
+}
+
+sub _add_protein_site_members {
+	my ( $self, $response, $matching, $pagination ) = @_;
+	my $allele_count = 0;
+	foreach my $record (@$matching) {
+		$allele_count += scalar @{ $record->{'allele_ids'} };
+	}
+	my $page = $self->_paginate_inspection_records( $matching, $pagination );
+	$response->{'protein_count'} = scalar @$matching;
+	$response->{'allele_count'}  = $allele_count;
+	$response->{'groups'}        = [
+		map { +{ id => $_->{'id'}, allele_count => scalar @{ $_->{'allele_ids'} } } } @$page
+	];
+	return;
+}
+
+sub _get_protein_members {
+	my ( $self, $resource ) = @_;
+	return if $resource->{'operation'} ne 'translate';
+	my $group_id = $self->{'cgi'}->param('group_id');
+	return if !defined $group_id;
+	return if $group_id !~ /\Aprotein_[1-9][0-9]*\z/x;
+	my $pagination = $self->_get_inspection_pagination( DEFAULT_INSPECTION_LIMIT, MAX_INSPECTION_LIMIT );
+	return if !$pagination;
+	my ($group) = grep { $_->{'id'} eq $group_id } @{ $resource->{'records'} };
+	return if !$group;
+	my $locus_info =
+	  $self->{'datastore'}->get_locus_info( $resource->{'locus'} );
+	my @ids = map { "$_" } @{ $group->{'allele_ids'} };
+	@ids =
+	  $locus_info->{'allele_id_format'} eq 'integer'
+	  ? sort { $a <=> $b } @ids
+	  : sort @ids;
+	return {
+		status       => 'ok',
+		group_id     => $group_id,
+		total        => scalar @ids,
+		allele_count => scalar @ids,
+		%$pagination,
+		allele_ids => $self->_paginate_inspection_records( \@ids, $pagination )
+	};
 }
 1;

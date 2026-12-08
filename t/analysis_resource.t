@@ -89,6 +89,24 @@ subtest 'Local resource ownership' => sub {
 	like( $resource_id, qr/\A[0-9a-f]{64}\z/x, 'Secure resource identifier' );
 	my $resource = $plugin->_get_local_alignment_resource( $resource_id, 'test_locus' );
 	is_deeply( $resource->{'records'}, $records, 'Sequence records preserved' );
+	my $alignment = $plugin->_get_alignment_resource(
+		{
+			locus       => 'test_locus',
+			resource_id => $resource_id
+		}
+	);
+	is( $alignment->{'operation'}, 'align', 'Immediate resource has alignment operation' );
+	is_deeply( $alignment->{'records'}, $records, 'Immediate alignment records preserved' );
+	ok(
+		!$plugin->_get_alignment_resource(
+			{
+				locus       => 'test_locus',
+				resource_id => $resource_id,
+				operation   => 'translate'
+			}
+		),
+		'Immediate resource cannot be retrieved as translated protein'
+	);
 	$plugin->{'username'} = 'other_user';
 	ok( !$plugin->_get_local_alignment_resource( $resource_id, 'test_locus' ), 'Cross-user access rejected' );
 	$plugin->{'username'} = 'test_user';
