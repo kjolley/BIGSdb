@@ -60,7 +60,7 @@ sub get_attributes {
 		menutext   => 'Locus Explorer',
 		module     => 'LocusExplorer',
 		url        => "$self->{'config'}->{'doclink'}/data_analysis/locus_explorer.html",
-		version    => '1.5.0',
+		version    => '2.0.0',
 		dbtype     => 'sequences',
 		seqdb_type => 'sequences',
 		input      => 'query',
@@ -1200,7 +1200,6 @@ sub _print_variation_landscape {
 	}
 
 	say q(</select></label>);
-	say q(<button type="button" class="variation_reset">Reset zoom</button>);
 	say q(</div>);
 
 	say q(<div class="variation_chart"></div>);

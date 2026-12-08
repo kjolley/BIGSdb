@@ -227,15 +227,6 @@ var BIGSdbLocusExplorer = (function() {
 				self.renderMap();
 			}
 		);
-
-		this.$root.find('.variation_reset').on(
-			'click',
-			function() {
-				if (self.chart) {
-					self.chart.unzoom();
-				}
-			}
-		);
 	};
 
 	Landscape.prototype.renderChart = function() {
@@ -283,10 +274,7 @@ var BIGSdbLocusExplorer = (function() {
 				names: {
 					value: config.label
 				},
-				type: 'line',
-				onclick: function(datum) {
-					self.selectPosition(Number(datum.x));
-				}
+				type: 'line'
 			},
 			axis: {
 				x: {
@@ -373,7 +361,76 @@ var BIGSdbLocusExplorer = (function() {
 				duration: 0
 			}
 		});
+		this.bindChartSelection();
 	};
+
+
+
+	Landscape.prototype.bindChartSelection = function() {
+		const self = this;
+		const $chart = this.$root.find('.variation_chart');
+		let pointerStart = null;
+
+		$chart.off('.variationSelection');
+
+		$chart.on('pointerdown.variationSelection', function(event) {
+			pointerStart = {
+				x: event.clientX,
+				y: event.clientY
+			};
+		});
+
+		$chart.on('pointerup.variationSelection', function(event) {
+			if (!pointerStart) {
+				return;
+			}
+
+			const distance = Math.hypot(
+				event.clientX - pointerStart.x,
+				event.clientY - pointerStart.y
+			);
+
+			pointerStart = null;
+
+			// Leave drag selection to Billboard.
+			if (distance > 5) {
+				return;
+			}
+
+			const plot = $chart.find('.bb-event-rects')[0];
+
+			if (!plot) {
+				return;
+			}
+
+			const bounds = plot.getBoundingClientRect();
+
+			if (!bounds.width ||
+				event.clientX < bounds.left ||
+				event.clientX > bounds.right ||
+				event.clientY < bounds.top ||
+				event.clientY > bounds.bottom) {
+				return;
+			}
+
+			const domain = self.chart.zoom();
+
+			const fraction =
+				(event.clientX - bounds.left) / bounds.width;
+
+			const position =
+				Number(domain[0]) +
+				fraction * (Number(domain[1]) - Number(domain[0]));
+
+			self.selectPosition(position);
+		});
+
+		$chart.on('pointercancel.variationSelection', function() {
+			pointerStart = null;
+		});
+	};
+
+
 
 	Landscape.prototype.selectPosition = function(position) {
 		if (!Number.isFinite(position)) {
