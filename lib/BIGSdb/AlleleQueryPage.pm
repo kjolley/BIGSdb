@@ -33,14 +33,19 @@ sub initiate {
 	$self->{'noCache'} = 1;
 	if ( !$self->{'cgi'}->param('save_options') ) {
 		my $guid = $self->get_guid;
-		return if !$guid;
-		foreach my $attribute (qw (filters list mutations)) {
+		if ($guid) {
+			foreach my $attribute (qw (filters list mutations)) {
+				my $value =
+				  $self->{'prefstore'}
+				  ->get_general_pref( $guid, $self->{'system'}->{'db'}, "aq_${attribute}_fieldset" );
+				$self->{'prefs'}->{"aq_${attribute}_fieldset"} = ( $value // '' ) eq 'on' ? 1 : 0;
+			}
 			my $value =
-			  $self->{'prefstore'}->get_general_pref( $guid, $self->{'system'}->{'db'}, "aq_${attribute}_fieldset" );
-			$self->{'prefs'}->{"aq_${attribute}_fieldset"} = ( $value // '' ) eq 'on' ? 1 : 0;
+			  $self->{'prefstore'}->get_general_pref( $guid, $self->{'system'}->{'db'}, 'aq_allele_fieldset' );
+			$self->{'prefs'}->{'aq_allele_fieldset'} = ( $value // '' ) eq 'off' ? 0 : 1;
+		} else {
+			$self->{'prefs'}->{'aq_allele_fieldset'} = 1;
 		}
-		my $value = $self->{'prefstore'}->get_general_pref( $guid, $self->{'system'}->{'db'}, 'aq_allele_fieldset' );
-		$self->{'prefs'}->{'aq_allele_fieldset'} = ( $value // '' ) eq 'off' ? 0 : 1;
 	}
 	$self->{$_} = 1 foreach (qw (tooltips jQuery select2));
 	$self->set_level1_breadcrumbs;
