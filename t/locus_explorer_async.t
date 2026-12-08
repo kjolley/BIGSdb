@@ -323,5 +323,59 @@ subtest 'Reconstruct translated allele records' => sub {
 		'All allele translations reconstructed'
 	);
 };
+subtest 'Variation landscape data' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'system'}->{'script_name'} = '/cgi-bin/bigsdb.pl';
+	my $sites = [
+		{
+			position       => 1,
+			counts         => { A => 3, G => 1 },
+			sequence_count => 4,
+			valid_count    => 4,
+			consensus      => 'A',
+			conservation   => 0.75,
+			coverage       => 1,
+			diversity      => 0.5,
+			entropy        => 0.811278
+		}
+	];
+	my $data = $plugin->_get_variation_landscape_data(
+		'test_locus',
+		$sites,
+		{
+			data_type => 'DNA',
+			job_id    => 'BIGSdb_12345'
+		}
+	);
+	is( $data->{'data_type'},         'DNA', 'Correct data type' );
+	is( scalar @{ $data->{'sites'} }, 1,     'One position' );
+	is_deeply( $data->{'sites'}->[0]->{'counts'}, { A => 3, G => 1 }, 'Residue counts preserved' );
+	is( $data->{'resource'}->{'job_id'},   'BIGSdb_12345', 'Queued resource identifier preserved' );
+	is( $data->{'resource'}->{'function'}, 'siteExplorer', 'Correct Site Explorer endpoint' );
+	ok( !defined $data->{'resource'}->{'resource_id'}, 'No unrelated local resource identifier' );
+};
+subtest 'Local variation landscape resource' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'system'}->{'script_name'} = '/cgi-bin/bigsdb.pl';
+	my $data = $plugin->_get_variation_landscape_data(
+		'test_locus',
+		[],
+		{
+			data_type   => 'DNA',
+			resource_id => 'a' x 64
+		}
+	);
+	is( $data->{'resource'}->{'resource_id'}, 'a' x 64, 'Local resource identifier preserved' );
+	ok( !defined $data->{'resource'}->{'job_id'}, 'No queued job identifier' );
+};
+subtest 'Safe variation JSON embedding' => sub {
+	my $plugin = make_plugin();
+	my $data   = { label => '</script><script>alert(1)</script>&' };
+	my $json   = $plugin->_get_variation_json($data);
+	unlike( $json, qr/</x, 'No literal opening angle bracket' );
+	unlike( $json, qr/>/x, 'No literal closing angle bracket' );
+	unlike( $json, qr/&/x, 'No literal ampersand' );
+	is_deeply( JSON::decode_json($json), $data, 'Original JSON data preserved' );
+};
 ## use critic
 done_testing;

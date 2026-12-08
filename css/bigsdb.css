@@ -1,4 +1,4 @@
-/*Version: 20261207*/
+/*Version: 20261208*/
 
 :root {
 	/* backgrounds */
@@ -1836,7 +1836,7 @@ span.highlightvalue {
 }
 
 .protein_difference {
-    text-decoration: underline;
+	text-decoration: underline;
 }
 
 /*Using Courier here because IBM Mono doesn't size &nbsp; correctly!*/
@@ -3744,7 +3744,238 @@ button.plugin:hover {
 	font-size: 0.85em;
 }
 
+/* Locus Explorer variation landscape */
 
+.locus_variation_summary,
+.variation_site_stats {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+	gap: 0.8em;
+	margin: 1em 0;
+}
+
+.locus_variation_stat {
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	gap: 0.4em;
+	padding: 0.9em 1em;
+	border: 1px solid rgba(128, 128, 128, 0.22);
+	border-radius: 0.5em;
+	background: rgba(128, 128, 128, 0.045);
+}
+
+.locus_variation_stat_label {
+	font-size: 0.85em;
+	opacity: 0.85;
+}
+
+.locus_variation_stat strong {
+	font-size: 1.6em;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.locus_variation_controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.8em 1.2em;
+	margin: 1em 0;
+}
+
+.locus_variation_controls label {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5em;
+}
+
+.locus_variation_controls button {
+	cursor: pointer;
+}
+
+.locus_variation_controls button:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+.variation_position {
+	width: 6em;
+}
+
+.variation_chart {
+	width: 100%;
+	min-height: 300px;
+}
+
+.variation_selected_line line {
+	stroke: #c28b30;
+	stroke-width: 1.5px;
+	stroke-dasharray: 4 3;
+}
+
+.locus_residue_map_section,
+.variation_site_panel {
+	border-top: 1px solid rgba(128, 128, 128, 0.25);
+	margin-top: 1.5em;
+	padding-top: 1em;
+}
+
+.variation_legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5em 1.2em;
+	margin: 0.8em 0;
+}
+
+.variation_legend_item {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4em;
+	font-size: 0.85em;
+}
+
+.variation_colour_key {
+	display: inline-block;
+	width: 0.85em;
+	height: 0.85em;
+	border-radius: 0.2em;
+}
+
+.variation_region {
+	font-size: 0.9em;
+	margin: 0.8em 0 0.4em;
+	opacity: 0.8;
+}
+
+.variation_map {
+	width: 100%;
+	overflow-x: auto;
+	padding-bottom: 0.5em;
+}
+
+.variation_map svg {
+	display: block;
+	max-width: none;
+}
+
+.variation_axis_label {
+	font-size: 10px;
+	fill: currentColor;
+	opacity: 0.8;
+}
+
+.variation_major_residue {
+	font-family: monospace;
+	font-size: 14px;
+	font-weight: 600;
+	fill: currentColor;
+}
+
+.variation_residue_label {
+	font-family: monospace;
+	font-size: 11px;
+	font-weight: 600;
+	fill: #fff;
+	pointer-events: none;
+}
+
+.variation_column {
+	cursor: pointer;
+}
+
+.variation_selected_column {
+	fill: rgba(128, 128, 128, 0.12);
+	stroke: currentColor;
+	stroke-opacity: 0.65;
+	stroke-width: 1;
+}
+
+.variation_column:focus-visible {
+	outline: 2px solid currentColor;
+}
+
+.variation_polymorphic_marker {
+	fill: currentColor;
+	opacity: 0.65;
+}
+
+.variation_site_counts {
+	max-width: 650px;
+	margin: 1em 0;
+}
+
+.variation_count_row {
+	display: grid;
+	grid-template-columns: 2em minmax(50px, 1fr) 9em;
+	align-items: center;
+	gap: 0.8em;
+	margin: 0.5em 0;
+}
+
+.variation_residue_badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 2em;
+	height: 2em;
+	border-radius: 0.3em;
+	color: #fff;
+	font-family: monospace;
+	font-weight: 600;
+}
+
+.variation_count_track {
+	display: block;
+	height: 1em;
+	border-radius: 0.2em;
+	background: rgba(128, 128, 128, 0.12);
+	overflow: hidden;
+}
+
+.variation_count_bar {
+	display: block;
+	height: 100%;
+	border-radius: 0.2em;
+}
+
+.variation_count_value {
+	text-align: right;
+	font-size: 0.9em;
+	font-variant-numeric: tabular-nums;
+}
+
+.locus_variation_details {
+	margin: 1em 0;
+}
+
+.locus_variation_details>summary {
+	cursor: pointer;
+	font-weight: 600;
+	padding: 0.8em;
+	border: 1px solid rgba(128, 128, 128, 0.25);
+	border-radius: 0.4em;
+}
+
+@media (max-width: 600px) {
+
+	.locus_variation_summary,
+	.variation_site_stats {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.locus_variation_stat strong {
+		font-size: 1.3em;
+	}
+
+	.locus_variation_controls {
+		gap: 0.7em;
+	}
+
+	.variation_count_row {
+		grid-template-columns: 2em minmax(30px, 1fr) 8em;
+	}
+}
 
 .dropzone {
 	border: dashed 3px #666;

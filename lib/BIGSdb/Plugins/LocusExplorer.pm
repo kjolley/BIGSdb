@@ -26,6 +26,7 @@ use BIGSdb::SequenceAnalysis qw(
   get_site_stats
   get_sequence_stats
   get_length_histogram
+  get_alignment_summary
 );
 use BIGSdb::Utils;
 use BIGSdb::Constants qw(TEXT_FILE);
@@ -90,6 +91,7 @@ sub get_initiation_values {
 		'jQuery.tablesort' => 1,
 		select2            => 1,
 		billboard          => 1,
+		pluginJS           => 'LocusExplorer.min.js',
 		noCache            => 1
 	};
 }
@@ -121,7 +123,7 @@ $(function () {
 			$('#locus_explorer_apply').trigger('click');
 		});
 	}
-
+	BIGSdbLocusExplorer.initialise();
 	var $wait = $('#locus_alignment_wait');
 
 	if (!$wait.length) {
@@ -210,8 +212,8 @@ $(function () {
 		}).done(function (html) {
 			stop_polling();
 			$results.replaceWith(html);
-
 			$('table.tablesorter').tablesorter();
+			BIGSdbLocusExplorer.initialise();
 		}).fail(function () {
 			show_error('Unable to retrieve the analysis results.', true);
 		});
@@ -672,9 +674,7 @@ sub _get_overview_summary {
 		  [
 			'Mean length', $self->_format_overview_value( $stats->{'mean_length'}, { decimal_places => 2 } ) . " $unit"
 		  ],
-		  [
-			'Median length', "$stats->{'median_length'} $unit"
-		  ];
+		  [ 'Median length', "$stats->{'median_length'} $unit" ];
 	}
 	if ($dna) {
 		my @gc_fields = (
@@ -1033,18 +1033,250 @@ sub _print_alignment_wait {
 
 sub _print_variation_results {
 	my ( $self, $locus, $records, $options ) = @_;
-	my $seqs       = [ map { $_->{'sequence'} } @$records ];
 	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
-	my $cleaned    = $self->clean_locus($locus);
-	say q(<div class="box" id="resultspanel">);
-	say qq(<h3>$cleaned</h3>);
-	my ( $buffer, $freqs ) =
-	  $self->get_snp_schematic( $locus, $seqs, $options->{'seq_file'}, $self->{'prefs'}->{'alignwidth'}, $options );
-	say $buffer;
-	say q(</div>);
-	( $buffer, undef ) = $self->get_freq_table( $freqs, $locus_info );
-	say $buffer if $buffer;
+	my $data_type  = $locus_info->{'data_type'};
+	my $sites      = $options->{'sites'} // get_site_stats( $records, { data_type => $data_type } );
+	my $summary    = get_alignment_summary( $sites, { data_type => $data_type } );
+	$self->_print_variation_summary( $locus, $summary );
+	$self->_print_variation_landscape(
+		$locus, $sites,
+		{
+			%$options, data_type => $data_type
+		}
+	);
+	my %freqs;
+
+	foreach my $site (@$sites) {
+		my $counts = $site->{'counts'};
+		next if keys %$counts < 2;
+		$freqs{ $site->{'position'} } = $counts;
+	}
+	if ( keys %freqs ) {
+		my ( $buffer, undef ) = $self->get_freq_table( \%freqs, $locus_info );
+		if ($buffer) {
+			say q(<details class="locus_variation_details">);
+			say q(<summary>Detailed residue frequency table</summary>);
+			say $buffer;
+			say q(</details>);
+		}
+	}
 	return;
+}
+
+sub _print_variation_summary {
+	my ( $self, $locus, $summary ) = @_;
+
+	my $cleaned = $self->clean_locus($locus);
+	my $length  = $summary->{'alignment_length'};
+
+	my @items = (
+		[ 'Allele definitions', $summary->{'sequence_count'} ],
+		[ 'Alignment positions', $length ],
+		[ 'Substitution-polymorphic', $summary->{'substitution_polymorphic'} ],
+		[ 'Fully conserved', $summary->{'fully_conserved'} ],
+		[ 'Positions with gaps', $summary->{'positions_with_gaps'} ],
+		[ 'Positions with ambiguity', $summary->{'positions_with_ambiguity'} ],
+		[ 'Positions without valid data', $summary->{'positions_without_valid_data'} ],
+		[ 'Mean entropy (bits)', _format_variation_value( $summary->{'mean_entropy'}, 3 ) ],
+		[ 'Mean pairwise diversity', _format_variation_value( $summary->{'mean_diversity'}, 3 ) ]
+	);
+
+	push @items, [ 'Positions with stops', $summary->{'positions_with_stops'} ]
+	  if $summary->{'positions_with_stops'};
+
+	say q(<div class="box">);
+	say qq(<h3>$cleaned</h3>);
+	say q(<div class="locus_variation_summary">);
+
+	foreach my $item (@items) {
+		say q(<div class="locus_variation_stat">);
+		say qq(<span class="locus_variation_stat_label">$item->[0]</span>);
+		say qq(<strong>$item->[1]</strong>);
+		say q(</div>);
+	}
+
+	say q(</div>);
+	say q(<p class="comment">Statistics describe the selected allele definitions, )
+	  . q(not isolate frequencies. Position categories may overlap. )
+	  . q(Mean statistics exclude positions where the metric is undefined.</p>);
+	say q(</div>);
+
+	return;
+}
+
+
+sub _get_variation_landscape_data {
+	my ( $self, $locus, $sites, $options ) = @_;
+
+	my @fields = qw(
+	  position counts sequence_count valid_count
+	  gap_count ambiguous_count stop_count
+	  coverage conservation entropy diversity
+	  gap_proportion ambiguous_proportion stop_proportion
+	  consensus
+	);
+
+	my @data;
+
+	foreach my $site (@$sites) {
+		my %row;
+
+		foreach my $field (@fields) {
+			$row{$field} = $site->{$field};
+		}
+
+		push @data, \%row;
+	}
+
+	my $resource = {
+		db       => $self->{'instance'},
+		page     => 'plugin',
+		name     => 'LocusExplorer',
+		analysis => 'snp',
+		function => 'siteExplorer',
+		locus    => $locus
+	};
+
+	foreach my $key (qw(job_id resource_id)) {
+		$resource->{$key} = $options->{$key}
+		  if defined $options->{$key};
+	}
+
+	return {
+		data_type => $options->{'data_type'},
+		sites     => \@data,
+		resource  => $resource,
+		script    => $self->{'system'}->{'script_name'}
+	};
+}
+
+sub _get_variation_json {
+	my ( $self, $data ) = @_;
+
+	my $json = JSON->new->ascii->encode($data);
+
+	$json =~ s/</\\u003c/gx;
+	$json =~ s/>/\\u003e/gx;
+	$json =~ s/&/\\u0026/gx;
+
+	return $json;
+}
+
+sub _print_variation_landscape {
+	my ( $self, $locus, $sites, $options ) = @_;
+
+	return if !@$sites;
+
+	my $length = scalar @$sites;
+
+	my $data = $self->_get_variation_landscape_data(
+		$locus, $sites, $options
+	);
+
+	my $json = $self->_get_variation_json($data);
+
+	say q(<div class="box locus_variation_landscape">);
+	say q(<h3>Variation landscape</h3>);
+
+	say q(<div class="locus_variation_controls">);
+	say q(<label>Metric <select class="variation_metric">);
+	say q(<option value="entropy">Shannon entropy</option>);
+	say q(<option value="conservation">Conservation</option>);
+	say q(<option value="diversity">Pairwise diversity</option>);
+	say q(<option value="gap_proportion">Gap proportion</option>);
+	say q(<option value="ambiguous_proportion">Ambiguous proportion</option>);
+	say q(<option value="coverage">Coverage</option>);
+
+	say q(<option value="stop_proportion">Stop proportion</option>)
+	  if $options->{'data_type'} eq 'peptide';
+
+	say q(</select></label>);
+
+	say q(<label>Smoothing <select class="variation_window">);
+	say q(<option value="1">Individual positions</option>);
+
+	foreach my $window (qw(5 15 31 101)) {
+		say qq(<option value="$window">$window positions</option>);
+	}
+
+	say q(</select></label>);
+	say q(<button type="button" class="variation_reset">Reset zoom</button>);
+	say q(</div>);
+
+	say q(<div class="variation_chart"></div>);
+	say q(<p class="comment">Select a chart position to inspect its residue composition. )
+	  . q(All coordinates refer to alignment positions.</p>);
+
+	$self->_print_residue_map_controls($length);
+	$self->_print_selected_site_panel;
+
+	say qq(<script type="application/json" class="variation_data">$json</script>);
+	say q(</div>);
+
+	return;
+}
+
+sub _print_residue_map_controls {
+	my ( $self, $length ) = @_;
+
+	say q(<section class="locus_residue_map_section">);
+	say q(<h3>Residue variation map</h3>);
+
+	say q(<div class="locus_variation_controls">);
+
+	say q(<button type="button" class="variation_previous" )
+	  . q(aria-label="Previous alignment region">)
+	  . q(<span class="fas fa-chevron-left" aria-hidden="true"></span></button>);
+
+	say q(<label>Alignment position )
+	  . qq(<input type="number" class="variation_position" min="1" max="$length" value="1"></label>);
+
+	say q(<button type="button" class="variation_next" )
+	  . q(aria-label="Next alignment region">)
+	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></button>);
+
+	say q(<label>Window <select class="variation_map_width">);
+
+	foreach my $width (qw(25 50 100)) {
+		say qq(<option value="$width">$width positions</option>);
+	}
+
+	say q(</select></label>);
+
+	say q(<label><input type="checkbox" class="variation_labels" checked> Residue labels</label>);
+	say q(</div>);
+
+	say q(<div class="variation_legend"></div>);
+	say q(<div class="variation_region"></div>);
+	say q(<div class="variation_map"></div>);
+	say q(</section>);
+
+	return;
+}
+
+sub _print_selected_site_panel {
+	my ($self) = @_;
+
+	say q(<section class="variation_site_panel">);
+	say q(<h3 class="variation_site_heading">Selected position</h3>);
+	say q(<div class="variation_site_stats"></div>);
+	say q(<div class="variation_site_counts"></div>);
+
+	say q(<p><a class="variation_site_link" hidden>)
+	  . q(Explore allele and profile information )
+	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></a></p>);
+
+	say q(</section>);
+
+	return;
+}
+
+
+sub _format_variation_value {
+	my ( $value, $places ) = @_;
+	return defined $value
+	  ? BIGSdb::Utils::decimal_place( $value, $places )
+	  : '-';
 }
 
 sub _print_translation_summary {
