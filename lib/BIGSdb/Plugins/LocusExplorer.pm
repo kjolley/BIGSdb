@@ -1479,9 +1479,9 @@ sub _print_translation_summary {
 
 	if ( defined $summary->{'min_length'} ) {
 		$length_range =
-		  $summary->{'min_length'} == $summary->{'max_length'}
-		  ? "$summary->{'min_length'} aa"
-		  : "$summary->{'min_length'}-$summary->{'max_length'} aa";
+			$summary->{'min_length'} == $summary->{'max_length'}
+		  ? $summary->{'min_length'}
+		  : "$summary->{'min_length'}-$summary->{'max_length'}";
 	}
 	my $mean_length =
 	  defined $summary->{'mean_length'}
@@ -1494,7 +1494,7 @@ sub _print_translation_summary {
 		[ 'Allele definitions',              $allele_count ],
 		[ 'Distinct non-empty proteins',     $protein_count ],
 		[ 'Mean alleles per protein',        $alleles_per_protein ],
-		[ 'Protein length range',            $length_range ],
+		[ 'Protein length range (aa)',       $length_range ],
 		[ 'Mean protein length (aa)',        $mean_length ],
 		[ 'Non-empty translations',          $summary->{'translated_allele_count'} ],
 		[ 'Empty translations',              $summary->{'empty_translation_count'} ],
