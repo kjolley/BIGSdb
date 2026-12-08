@@ -691,6 +691,19 @@ sub print_page_content {
 		if ( $self->{'prefstore'} ) {
 			my $guid = $self->get_guid;
 			if ($guid) {
+				if ( $self->{'allowExpand'} ) {
+					try {
+						$self->{'prefs'}->{'expandPage'} =
+						  ( $self->{'prefstore'}->get_general_pref( $guid, $self->{'system'}->{'db'}, 'expandPage' )
+							  // 'off' ) eq 'on' ? 1 : 0;
+					} catch {
+						if ( $_->isa('BIGSdb::Exception::Database::NoRecord') ) {
+							$self->{'prefs'}->{'expandPage'} = 0;
+						} else {
+							$logger->logdie($_);
+						}
+					};
+				}
 				try {
 					$self->{'prefs'}->{'tooltips'} =
 					  ( $self->{'prefstore'}->get_general_pref( $guid, $self->{'system'}->{'db'}, 'tooltips' ) // '' )

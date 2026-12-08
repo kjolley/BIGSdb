@@ -100,9 +100,12 @@ sub get_initiation_values {
 		select2            => 1,
 		billboard          => 1,
 		pluginJS           => 'LocusExplorer.min.js',
-		noCache            => 1
+		noCache            => 1,
+		allowExpand        => 1
 	};
 }
+
+sub requires_guid { return 1 }
 
 sub get_plugin_javascript {
 	my ($self) = @_;
@@ -2172,8 +2175,6 @@ sub _print_interface {
 	say q(</div>);
 	return;
 }
-
-
 
 sub _snp {
 	my ( $self, $context ) = @_;
