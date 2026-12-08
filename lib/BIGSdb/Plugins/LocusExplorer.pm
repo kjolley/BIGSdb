@@ -1102,6 +1102,38 @@ sub _print_variation_summary {
 
 sub _get_variation_landscape_data {
 	my ( $self, $locus, $sites, $options ) = @_;
+	my $resource = {
+		db       => $self->{'instance'},
+		page     => 'plugin',
+		name     => 'LocusExplorer',
+		analysis => 'snp',
+		function => 'siteExplorer',
+		locus    => $locus
+	};
+	foreach my $key (qw(job_id resource_id)) {
+		$resource->{$key} = $options->{$key}
+		  if defined $options->{$key};
+	}
+	my $data = {
+		data_type => $options->{'data_type'},
+		sites     => $self->_get_landscape_site_data($sites),
+		resource  => $resource,
+		script    => $self->{'system'}->{'script_name'}
+	};
+	if ( defined $options->{'unique_sites'} ) {
+		$data->{'unique_sites'} =
+		  $self->_get_landscape_site_data( $options->{'unique_sites'} );
+		$data->{'summaries'} = {
+			alleles  => get_alignment_summary( $sites,                     { data_type => 'peptide' } ),
+			proteins => get_alignment_summary( $options->{'unique_sites'}, { data_type => 'peptide' } )
+		};
+		delete $data->{'resource'};
+	}
+	return $data;
+}
+
+sub _get_landscape_site_data {
+	my ( $self, $sites ) = @_;
 	my @fields = qw(
 	  position counts sequence_count valid_count
 	  gap_count ambiguous_count stop_count
@@ -1118,24 +1150,7 @@ sub _get_variation_landscape_data {
 		}
 		push @data, \%row;
 	}
-	my $resource = {
-		db       => $self->{'instance'},
-		page     => 'plugin',
-		name     => 'LocusExplorer',
-		analysis => 'snp',
-		function => 'siteExplorer',
-		locus    => $locus
-	};
-	foreach my $key (qw(job_id resource_id)) {
-		$resource->{$key} = $options->{$key}
-		  if defined $options->{$key};
-	}
-	return {
-		data_type => $options->{'data_type'},
-		sites     => \@data,
-		resource  => $resource,
-		script    => $self->{'system'}->{'script_name'}
-	};
+	return \@data;
 }
 
 sub _get_variation_json {
@@ -1201,7 +1216,12 @@ sub _print_variation_landscape {
 	my $data   = $self->_get_variation_landscape_data( $locus, $sites, $options );
 	my $json   = $self->_get_variation_json($data);
 	say q(<div class="box locus_variation_landscape">);
-	say q(<h3>Variation landscape</h3>);
+	if ( defined $options->{'unique_sites'} ) {
+		say q(<h3>Protein variation landscape</h3>);
+		$self->_print_protein_weighting_controls;
+	} else {
+		say q(<h3>Variation landscape</h3>);
+	}
 	say q(<div class="locus_variation_controls">);
 	say q(<label>Metric <select class="variation_metric">);
 	say q(<option value="entropy">Shannon entropy</option>);
@@ -1507,6 +1527,7 @@ sub _print_translation_downloads {
 			rows     => $self->_get_translation_summary_rows($resources)
 		}
 	);
+	$self->_add_protein_variation_files( $prefix, $resources, \@fasta_files, \@text_files );
 	$self->_print_analysis_downloads( \@fasta_files, \@text_files );
 	return;
 }
@@ -1574,6 +1595,7 @@ sub _print_completed_translation {
 	my $locus = $task->{'params'}->{'locus'};
 	$self->_print_translation_summary( $locus, $resources );
 	$self->_print_protein_groups($resources);
+	$self->_print_protein_variation( $locus, $resources );
 	$self->_print_protein_alignment($resources);
 	$self->_print_translation_downloads($resources);
 	return 1;
@@ -1618,6 +1640,91 @@ sub _print_protein_groups {
 		$td = $td == 1 ? 2 : 1;
 	}
 	say q(</tbody></table></div></div>);
+	return;
+}
+
+sub _print_protein_weighting_controls {
+	my ($self) = @_;
+	say q(<div class="locus_variation_controls">);
+	say q(<label>Weighting <select class="variation_weighting">);
+	say q(<option value="alleles">Allele definitions</option>);
+	say q(<option value="proteins">Distinct proteins</option>);
+	say q(</select></label>);
+	say q(</div>);
+	say q(<p class="comment variation_weighting_description"></p>);
+	say q(<div class="locus_variation_summary variation_weighted_summary"></div>);
+	return;
+}
+
+sub _add_protein_variation_files {
+	my ( $self, $prefix, $resources, $fasta_files, $text_files ) = @_;
+	my @datasets = (
+		{
+			suffix => 'allele_weighted',
+			label  => 'Allele-weighted',
+			sites  => $resources->{'site_stats'}
+		},
+		{
+			suffix => 'protein_weighted',
+			label  => 'Unique-protein-weighted',
+			sites  => $resources->{'unique_site_stats'}
+		}
+	);
+	foreach my $dataset (@datasets) {
+		my $sites  = $dataset->{'sites'};
+		my $suffix = $dataset->{'suffix'};
+		my $label  = $dataset->{'label'};
+		next if !@$sites;
+		push @$text_files,
+		  {
+			filename => "${prefix}_${suffix}_positions.txt",
+			label    => "$label position statistics",
+			rows     => $self->_get_variation_statistics_rows($sites)
+		  };
+		push @$text_files,
+		  {
+			filename => "${prefix}_${suffix}_residues.txt",
+			label    => "$label residue counts",
+			rows     => $self->_get_variation_residue_rows($sites)
+		  };
+		my $consensus = get_consensus_from_sites(
+			$sites,
+			{
+				data_type => 'peptide',
+				mode      => 'majority'
+			}
+		);
+		push @$fasta_files,
+		  {
+			filename => "${prefix}_${suffix}_consensus.fasta",
+			label    => "$label consensus",
+			records  => [
+				{
+					id       => "${suffix}_consensus",
+					sequence => $consensus
+				}
+			]
+		  };
+	}
+	return;
+}
+
+sub _print_protein_variation {
+	my ( $self, $locus, $resources ) = @_;
+	my $sites        = $resources->{'site_stats'};
+	my $unique_sites = $resources->{'unique_site_stats'};
+	return if !@$sites;
+	if ( @$sites != @$unique_sites ) {
+		$logger->error('Inconsistent protein site statistics');
+		return;
+	}
+	$self->_print_variation_landscape(
+		$locus, $sites,
+		{
+			data_type    => 'peptide',
+			unique_sites => $unique_sites
+		}
+	);
 	return;
 }
 

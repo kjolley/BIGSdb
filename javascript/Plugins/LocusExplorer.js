@@ -277,7 +277,17 @@ var BIGSdbLocusExplorer = (function() {
 			this.$root.find('.variation_data').text()
 		);
 
-		this.sites = this.data.sites;
+		this.weighting = 'alleles';
+
+		this.datasets = {
+			alleles: this.data.sites
+		};
+
+		if (Array.isArray(this.data.unique_sites)) {
+			this.datasets.proteins = this.data.unique_sites;
+		}
+
+		this.sites = this.datasets.alleles;
 		this.selected = 1;
 		this.start = 1;
 		this.width = 25;
@@ -288,6 +298,7 @@ var BIGSdbLocusExplorer = (function() {
 		this.renderChart();
 		this.selectPosition(1);
 		this.initialiseRegionFinder();
+		this.renderWeightedSummary();
 	}
 
 
@@ -617,7 +628,7 @@ var BIGSdbLocusExplorer = (function() {
 			});
 		}
 	};
-	
+
 
 	Landscape.prototype.downloadRegions = function() {
 		if (!this.regions.length || !this.regionOptions) {
@@ -628,6 +639,7 @@ var BIGSdbLocusExplorer = (function() {
 
 		const headings = [
 			'Region type',
+			'Weighting',
 			'Start',
 			'End',
 			'Length',
@@ -646,10 +658,13 @@ var BIGSdbLocusExplorer = (function() {
 		];
 
 		const rows = [headings.join('\t')];
-
+		const weighting = this.weighting === 'proteins'
+			? 'distinct_proteins'
+			: 'allele_definitions';
 		this.regions.forEach(function(region) {
 			rows.push([
 				options.type,
+				weighting,
 				region.start,
 				region.end,
 				region.length,
@@ -682,7 +697,8 @@ var BIGSdbLocusExplorer = (function() {
 		const link = document.createElement('a');
 
 		link.href = url;
-		link.download = 'locus_' + options.type + '_regions.txt';
+		link.download = 'locus_' + options.type +
+			'_regions_' + weighting + '.txt';
 
 		document.body.appendChild(link);
 		link.click();
@@ -741,6 +757,12 @@ var BIGSdbLocusExplorer = (function() {
 			'change',
 			function() {
 				self.renderMap();
+			}
+		);
+		this.$root.find('.variation_weighting').on(
+			'change',
+			function() {
+				self.setWeighting(this.value);
 			}
 		);
 	};
@@ -1243,14 +1265,20 @@ var BIGSdbLocusExplorer = (function() {
 			'.variation_site_stats'
 		).empty();
 
-		const items = [
-			['Consensus', site.consensus || '\u2014'],
-			['Valid residues', site.valid_count],
-			['Entropy (bits)', format(site.entropy, 3)],
-			['Conservation', percentage(site.conservation)],
-			['Pairwise diversity', format(site.diversity, 3)],
-			['Coverage', percentage(site.coverage)]
+		const items = [[
+			this.weighting === 'proteins'
+				? 'Distinct proteins'
+				: 'Allele definitions',
+			site.sequence_count
+		],
+		['Consensus', site.consensus || '\u2014'],
+		['Valid residues', site.valid_count],
+		['Entropy (bits)', format(site.entropy, 3)],
+		['Conservation', percentage(site.conservation)],
+		['Pairwise diversity', format(site.diversity, 3)],
+		['Coverage', percentage(site.coverage)]
 		];
+
 
 		items.forEach(function(item) {
 			const $item = $('<div>', {
@@ -1313,11 +1341,95 @@ var BIGSdbLocusExplorer = (function() {
 		this.updateSiteLink(site);
 	};
 
-	function percentage(value) {
-		return value === null || value === undefined
-			? '\u2014'
-			: format(value * 100, 2) + '%';
-	}
+
+	Landscape.prototype.renderWeightedSummary = function() {
+		const summaries = this.data.summaries;
+
+		if (!summaries) {
+			return;
+		}
+
+		const summary = summaries[this.weighting];
+
+		if (!summary) {
+			return;
+		}
+
+		const proteinWeighted = this.weighting === 'proteins';
+
+		const description = proteinWeighted
+			? 'Each distinct non-empty protein sequence contributes equally.'
+			: 'Each nucleotide allele definition with a non-empty translation contributes equally.';
+
+		this.$root.find('.variation_weighting_description').text(
+			description +
+			' These statistics do not represent isolate frequencies.'
+		);
+
+		const items = [
+			[
+				proteinWeighted
+					? 'Distinct proteins'
+					: 'Allele definitions represented',
+				summary.sequence_count
+			],
+			[
+				'Alignment positions',
+				summary.alignment_length
+			],
+			[
+				'Substitution-polymorphic',
+				summary.substitution_polymorphic
+			],
+			[
+				'Fully conserved',
+				summary.fully_conserved
+			],
+			[
+				'Positions with gaps',
+				summary.positions_with_gaps
+			],
+			[
+				'Positions with ambiguity',
+				summary.positions_with_ambiguity
+			],
+			[
+				'Positions with stops',
+				summary.positions_with_stops
+			],
+			[
+				'Positions without valid data',
+				summary.positions_without_valid_data
+			],
+			[
+				'Mean entropy (bits)',
+				format(summary.mean_entropy, 3)
+			],
+			[
+				'Mean pairwise diversity',
+				format(summary.mean_diversity, 3)
+			]
+		];
+
+		const $summary = this.$root.find(
+			'.variation_weighted_summary'
+		).empty();
+
+		items.forEach(function(item) {
+			const $item = $('<div>', {
+				class: 'locus_variation_stat'
+			});
+
+			$('<span>', {
+				class: 'locus_variation_stat_label'
+			}).text(item[0]).appendTo($item);
+
+			$('<strong>').text(item[1]).appendTo($item);
+
+			$summary.append($item);
+		});
+	};
+
 
 	Landscape.prototype.updateSiteLink = function(site) {
 		const resource = this.data.resource;
@@ -1338,6 +1450,49 @@ var BIGSdbLocusExplorer = (function() {
 			this.data.script + '?' + $.param(params)
 		).prop('hidden', false);
 	};
+
+
+	Landscape.prototype.setWeighting = function(weighting) {
+		if (!Object.prototype.hasOwnProperty.call(
+			this.datasets, weighting
+		)) {
+			return;
+		}
+
+		if (weighting === this.weighting) {
+			return;
+		}
+
+		const selected = this.selected;
+		const domain = this.chart
+			? this.chart.zoom()
+			: null;
+
+		this.weighting = weighting;
+		this.sites = this.datasets[weighting];
+
+		this.renderWeightedSummary();
+		this.renderChart();
+
+		if (domain && domain.length === 2 &&
+			this.sites.length > 1) {
+			this.chart.zoom(domain);
+		}
+
+		this.selectPosition(selected);
+
+		if (this.$root.find('.variation_region_finder').length) {
+			this.updateRegions();
+		}
+	};
+
+	function percentage(value) {
+		return value === null || value === undefined
+			? '\u2014'
+			: format(value * 100, 2) + '%';
+	}
+
+
 
 	function initialise() {
 		$('.locus_variation_landscape').each(function() {

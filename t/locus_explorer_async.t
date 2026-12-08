@@ -443,4 +443,81 @@ subtest 'Peptide FASTA downloads' => sub {
 	is( scalar @$files,                              2,     'No IUPAC download for peptides' );
 	is( $files->[1]->{'records'}->[0]->{'sequence'}, 'MKA', 'Deterministic peptide consensus' );
 };
+subtest 'Weighted protein landscape data' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'system'}->{'script_name'} = '/cgi-bin/bigsdb.pl';
+	my $records        = [ { sequence => 'MKA', weight => 9 }, { sequence => 'MKV', weight => 1 } ];
+	my $unique_records = [ map { +{ %$_, weight => 1 } } @$records ];
+	my $sites          = get_site_stats( $records,        { data_type => 'peptide' } );
+	my $unique_sites   = get_site_stats( $unique_records, { data_type => 'peptide' } );
+	my $data           = $plugin->_get_variation_landscape_data(
+		'test_locus',
+		$sites,
+		{
+			data_type    => 'peptide',
+			unique_sites => $unique_sites
+		}
+	);
+	is( $data->{'data_type'},                                   'peptide', 'Peptide landscape' );
+	is( $data->{'sites'}->[2]->{'sequence_count'},              10,        'Ten allele definitions represented' );
+	is( $data->{'unique_sites'}->[2]->{'sequence_count'},       2,         'Two distinct proteins represented' );
+	is( $data->{'sites'}->[2]->{'conservation'},                0.9,       'Allele-weighted conservation' );
+	is( $data->{'unique_sites'}->[2]->{'conservation'},         0.5,       'Unique-protein-weighted conservation' );
+	is( $data->{'summaries'}->{'alleles'}->{'sequence_count'},  10,        'Allele-weighted summary' );
+	is( $data->{'summaries'}->{'proteins'}->{'sequence_count'}, 2,         'Unique-protein-weighted summary' );
+	ok( !exists $data->{'resource'}, 'No nucleotide Site Explorer resource' );
+};
+subtest 'Single dataset landscape compatibility' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'system'}->{'script_name'} = '/cgi-bin/bigsdb.pl';
+	my $sites = get_site_stats( [ { sequence => 'ACGT' }, { sequence => 'AGGT' } ] );
+	my $data  = $plugin->_get_variation_landscape_data(
+		'test_locus',
+		$sites,
+		{
+			data_type => 'DNA',
+			job_id    => 'BIGSdb_12345'
+		}
+	);
+	ok( !exists $data->{'unique_sites'}, 'No additional weighting dataset' );
+	ok( !exists $data->{'summaries'},    'No weighted summary' );
+	is( $data->{'resource'}->{'job_id'}, 'BIGSdb_12345', 'Site Explorer resource preserved' );
+};
+subtest 'Weighted protein variation downloads' => sub {
+	my $plugin = make_plugin();
+	my $records =
+	  [ { sequence => 'MKA', weight => 10 }, { sequence => 'MKV', weight => 1 }, { sequence => 'MAV', weight => 1 } ];
+	my $unique_records = [ map { +{ %$_, weight => 1 } } @$records ];
+	my $resources      = {
+		site_stats        => get_site_stats( $records,        { data_type => 'peptide' } ),
+		unique_site_stats => get_site_stats( $unique_records, { data_type => 'peptide' } )
+	};
+	my ( @fasta_files, @text_files );
+	$plugin->_add_protein_variation_files( 'test', $resources, \@fasta_files, \@text_files );
+	is( scalar @fasta_files,                             2,                 'Two consensus downloads' );
+	is( scalar @text_files,                              4,                 'Four statistics downloads' );
+	is( $fasta_files[0]->{'records'}->[0]->{'sequence'}, 'MKA',             'Allele-weighted consensus' );
+	is( $fasta_files[1]->{'records'}->[0]->{'sequence'}, 'MKV',             'Unique-protein-weighted consensus' );
+	is( $text_files[0]->{'filename'}, 'test_allele_weighted_positions.txt', 'Allele weighting identified in filename' );
+	is(
+		$text_files[2]->{'filename'},
+		'test_protein_weighted_positions.txt',
+		'Protein weighting identified in filename'
+	);
+};
+subtest 'Empty protein variation downloads' => sub {
+	my $plugin = make_plugin();
+	my ( @fasta_files, @text_files );
+	$plugin->_add_protein_variation_files(
+		'test',
+		{
+			site_stats        => [],
+			unique_site_stats => []
+		},
+		\@fasta_files,
+		\@text_files
+	);
+	is_deeply( \@fasta_files, [], 'No empty consensus files' );
+	is_deeply( \@text_files,  [], 'No empty statistics files' );
+};
 done_testing;
