@@ -3,7 +3,8 @@ use strict;
 use warnings;
 use Test::More;
 use BIGSdb::SequenceAnalysis
-  qw(get_sequence_stats get_site_stats get_consensus get_length_histogram get_alignment_summary);
+  qw(get_sequence_stats get_site_stats get_consensus get_length_histogram get_alignment_summary
+  get_consensus_from_sites);
 my $rows = [ { sequence => 'ACG-' }, { sequence => 'ATGN' }, { sequence => 'ATGA', weight => 2 } ];
 my $s    = get_site_stats($rows);
 is scalar @$s,              4,   'alignment length';
@@ -145,7 +146,7 @@ subtest 'Empty extended statistics' => sub {
 subtest 'Alignment summary with mixed nucleotide variation' => sub {
 	my $records =
 	  [ { sequence => 'AAGC-N' }, { sequence => 'AG-C-N' }, { sequence => 'AANC-N' }, { sequence => 'AAGC-N' } ];
-	my $sites   = get_site_stats( $records, { data_type => 'DNA' } );
+	my $sites = get_site_stats( $records, { data_type => 'DNA' } );
 	$summary = get_alignment_summary( $sites, { data_type => 'DNA' } );
 	is( $summary->{'alignment_length'},             6, 'Six alignment positions' );
 	is( $summary->{'sequence_count'},               4, 'Four allele definitions' );
@@ -167,7 +168,7 @@ subtest 'Alignment summary with mixed nucleotide variation' => sub {
 	cmp_ok( abs( $summary->{'mean_coverage'} - 3.5 / 6 ), '<', 1e-10, 'Correct mean coverage' );
 };
 subtest 'Fully conserved alignment summary' => sub {
-	my $sites   = get_site_stats( [ { sequence => 'ACGT' }, { sequence => 'ACGT' } ] );
+	my $sites = get_site_stats( [ { sequence => 'ACGT' }, { sequence => 'ACGT' } ] );
 	$summary = get_alignment_summary($sites);
 	is( $summary->{'alignment_length'},         4, 'Four positions' );
 	is( $summary->{'fully_conserved'},          4, 'All positions conserved' );
@@ -179,7 +180,7 @@ subtest 'Fully conserved alignment summary' => sub {
 	is( $summary->{'mean_coverage'},            1, 'Complete coverage' );
 };
 subtest 'Ambiguous residues are not substitutions' => sub {
-	my $sites   = get_site_stats( [ { sequence => 'AN' }, { sequence => 'NN' } ] );
+	my $sites = get_site_stats( [ { sequence => 'AN' }, { sequence => 'NN' } ] );
 	$summary = get_alignment_summary($sites);
 	is( $summary->{'substitution_polymorphic'},     0, 'No substitutions' );
 	is( $summary->{'fully_conserved'},              0, 'No fully conserved positions' );
@@ -192,7 +193,7 @@ subtest 'Ambiguous residues are not substitutions' => sub {
 	is( $summary->{'diversity_site_count'}, 0, 'No evaluable diversity positions' );
 };
 subtest 'Alignment without valid residues' => sub {
-	my $sites   = get_site_stats( [ { sequence => 'N-' }, { sequence => 'N-' } ] );
+	my $sites = get_site_stats( [ { sequence => 'N-' }, { sequence => 'N-' } ] );
 	$summary = get_alignment_summary($sites);
 	is( $summary->{'positions_without_valid_data'}, 2, 'Both positions missing' );
 	is( $summary->{'positions_with_gaps'},          1, 'One entirely gapped position' );
@@ -204,7 +205,7 @@ subtest 'Alignment without valid residues' => sub {
 	}
 };
 subtest 'Single allele alignment summary' => sub {
-	my $sites   = get_site_stats( [ { sequence => 'ACGT' } ] );
+	my $sites = get_site_stats( [ { sequence => 'ACGT' } ] );
 	$summary = get_alignment_summary($sites);
 	is( $summary->{'sequence_count'},    1, 'One allele definition' );
 	is( $summary->{'fully_conserved'},   4, 'Four fully conserved positions' );
@@ -243,5 +244,23 @@ subtest 'Invalid alignment summary arguments' => sub {
 	like( $@, qr/Expected[ ]an[ ]array[ ]reference/x, 'Invalid site statistics argument rejected' );
 	eval { get_alignment_summary( [], { data_type => 'invalid' } ); };
 	like( $@, qr/Invalid[ ]data[ ]type/x, 'Invalid data type rejected' );
+};
+subtest 'Consensus from precomputed site statistics' => sub {
+	my $records = [ { sequence => 'ACGT-N' }, { sequence => 'GTGT-N' }, { sequence => 'ACGT-N' } ];
+	my $sites   = get_site_stats($records);
+	foreach my $mode (qw(majority iupac)) {
+		my $options = {
+			data_type => 'DNA',
+			mode      => $mode
+		};
+		is(
+			get_consensus_from_sites( $sites, $options ),
+			get_consensus( $records, $options ),
+			"Existing $mode consensus preserved"
+		);
+	}
+	is( get_consensus_from_sites($sites),                        'ACGT-N', 'Correct majority consensus' );
+	is( get_consensus_from_sites( $sites, { mode => 'iupac' } ), 'RYGT-N', 'Correct IUPAC consensus' );
+	is( get_consensus_from_sites( [] ),                          q(),      'Empty consensus' );
 };
 done_testing;

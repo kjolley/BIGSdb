@@ -32,6 +32,7 @@ our @EXPORT_OK = qw(
   translate_records
   group_identical_sequences
   get_alignment_summary
+  get_consensus_from_sites
 );
 
 sub _prepare {
@@ -352,10 +353,22 @@ sub get_consensus {
 	my ( $records, $options ) = @_;
 	$options //= {};
 	my $sites = get_site_stats( $records, $options );
-	my $type  = $options->{'data_type'} // 'DNA';
-	my $mode  = $options->{'mode'}      // 'majority';
-	croak 'Invalid consensus mode'       if $mode ne 'majority' && $mode ne 'iupac';
-	croak 'IUPAC consensus requires DNA' if $mode eq 'iupac'    && $type ne 'DNA';
+	return get_consensus_from_sites( $sites, $options );
+}
+
+sub get_consensus_from_sites {
+	my ( $sites, $options ) = @_;
+	$options //= {};
+	croak 'Expected an array reference of site statistics'
+	  if ref $sites ne 'ARRAY';
+	my $type = $options->{'data_type'} // 'DNA';
+	my $mode = $options->{'mode'}      // 'majority';
+	croak 'Invalid data type'
+	  if $type ne 'DNA' && $type ne 'peptide';
+	croak 'Invalid consensus mode'
+	  if $mode ne 'majority' && $mode ne 'iupac';
+	croak 'IUPAC consensus requires DNA'
+	  if $mode eq 'iupac' && $type ne 'DNA';
 	my %iupac = (
 		A    => 'A',
 		C    => 'C',
