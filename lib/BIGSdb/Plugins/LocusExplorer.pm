@@ -1115,12 +1115,13 @@ sub _print_variation_summary {
 sub _get_variation_landscape_data {
 	my ( $self, $locus, $sites, $options ) = @_;
 	my $resource = {
-		db       => $self->{'instance'},
-		page     => 'plugin',
-		name     => 'LocusExplorer',
-		analysis => 'snp',
-		function => 'siteExplorer',
-		locus    => $locus
+		db        => $self->{'instance'},
+		page      => 'plugin',
+		name      => 'LocusExplorer',
+		analysis  => 'snp',
+		function  => 'siteExplorer',
+		locus     => $locus,
+		operation => $options->{'operation'} // 'align',
 	};
 	foreach my $key (qw(job_id resource_id)) {
 		$resource->{$key} = $options->{$key}
@@ -1139,7 +1140,6 @@ sub _get_variation_landscape_data {
 			alleles  => get_alignment_summary( $sites,                     { data_type => 'peptide' } ),
 			proteins => get_alignment_summary( $options->{'unique_sites'}, { data_type => 'peptide' } )
 		};
-		delete $data->{'resource'};
 	}
 	return $data;
 }
@@ -1432,9 +1432,26 @@ sub _print_selected_site_panel {
 	say q(<section class="variation_site_panel">);
 	say q(<h3 class="variation_site_heading">Selected position</h3>);
 	say q(<div class="variation_site_stats"></div>);
+	say q(<p class="comment variation_inspection_hint" hidden>)
+	  . q(Select a residue to inspect its allele or protein membership.</p>);
 	say q(<div class="variation_site_counts"></div>);
+	say q(<section class="variation_site_inspection" hidden>);
+	say q(<h4 class="variation_inspection_heading"></h4>);
+	say q(<p class="variation_inspection_status" role="status"></p>);
+	say q(<div class="variation_inspection_members"></div>);
+	say q(<div class="variation_inspection_navigation"></div>);
+	say q(<div class="variation_protein_members" hidden></div>);
+	say q(<div class="locus_variation_controls">);
+	say q(<button type="button" class="variation_inspection_copy" disabled>)
+	  . q(<span class="fas fa-copy" aria-hidden="true"></span> Copy displayed IDs</button>);
+	say q(<button type="button" class="variation_inspection_profiles" disabled>)
+	  . q(Calculate scheme profiles</button>);
+	say q(</div>);
+	say q(<p class="variation_copy_status" role="status"></p>);
+	say q(<div class="variation_profile_results"></div>);
+	say q(</section>);
 	say q(<p><a class="variation_site_link" hidden>)
-	  . q(Explore allele and profile information )
+	  . q(Open standalone Site Explorer )
 	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></a></p>);
 	say q(</section>);
 	return;
@@ -1607,7 +1624,7 @@ sub _print_completed_translation {
 	my $locus = $task->{'params'}->{'locus'};
 	$self->_print_translation_summary( $locus, $resources );
 	$self->_print_protein_groups($resources);
-	$self->_print_protein_variation( $locus, $resources );
+	$self->_print_protein_variation( $locus, $resources, $job_id );
 	$self->_print_protein_alignment($resources);
 	$self->_print_translation_downloads($resources);
 	return 1;
@@ -1722,7 +1739,7 @@ sub _add_protein_variation_files {
 }
 
 sub _print_protein_variation {
-	my ( $self, $locus, $resources ) = @_;
+	my ( $self, $locus, $resources, $job_id ) = @_;
 	my $sites        = $resources->{'site_stats'};
 	my $unique_sites = $resources->{'unique_site_stats'};
 	return if !@$sites;
@@ -1734,7 +1751,9 @@ sub _print_protein_variation {
 		$locus, $sites,
 		{
 			data_type    => 'peptide',
-			unique_sites => $unique_sites
+			unique_sites => $unique_sites,
+			job_id       => $job_id,
+			operation    => 'translate'
 		}
 	);
 	return;
@@ -2498,6 +2517,80 @@ sub _get_translation_summary_rows {
 	return \@rows;
 }
 
+sub _get_site_allele_ids {
+	my ( $self, $resource, $site ) = @_;
+	my $matching = $self->_get_records_at_site( $resource->{'records'}, $site );
+	my %ids;
+	foreach my $record (@$matching) {
+		my $allele_ids =
+			$resource->{'operation'} eq 'translate'
+		  ? $record->{'allele_ids'}
+		  : [ $record->{'id'} ];
+		$ids{$_} = 1 foreach @$allele_ids;
+	}
+	return [ sort keys %ids ];
+}
+
+sub _get_site_profiles {
+	my ( $self, $resource ) = @_;
+	my $site = $self->_get_inspection_site($resource);
+	return if !$site;
+	my $allele_ids = $self->_get_site_allele_ids( $resource, $site );
+	my $profiles   = $self->_get_site_profile_counts( $resource->{'locus'}, $allele_ids );
+	return {
+		status       => 'ok',
+		position     => $site->{'position'},
+		residue      => $site->{'residue'},
+		allele_count => scalar @$allele_ids,
+		profiles     => $profiles
+	};
+}
+
+sub _get_site_profile_counts {
+	my ( $self, $locus, $allele_ids ) = @_;
+	my $datastore = $self->{'datastore'};
+	my $schemes   = $datastore->run_query(
+		'SELECT DISTINCT id,name FROM schemes JOIN scheme_members ON '
+		  . 'scheme_id=schemes.id WHERE locus=? AND scheme_id IN '
+		  . '(SELECT scheme_id FROM scheme_fields WHERE primary_key) ORDER BY name,id',
+		$locus,
+		{ fetch => 'all_arrayref', slice => {} }
+	);
+	return [] if !@$schemes;
+	my $temp_table =
+		@$allele_ids
+	  ? $datastore->create_temp_list_table_from_array( 'text', $allele_ids )
+	  : undef;
+	my @profiles;
+	foreach my $scheme (@$schemes) {
+		my $counts = $self->_get_scheme_site_counts( $locus, $scheme->{'id'}, $temp_table );
+		push @profiles,
+		  {
+			scheme_id => $scheme->{'id'},
+			name      => $scheme->{'name'},
+			%$counts
+		  };
+	}
+	return \@profiles;
+}
+
+sub _get_scheme_site_counts {
+	my ( $self, $locus, $scheme_id, $temp_table ) = @_;
+	my $datastore = $self->{'datastore'};
+	my $total     = $datastore->run_query("SELECT COUNT(*) FROM mv_scheme_$scheme_id");
+	my $matching  = 0;
+	if ( defined $temp_table ) {
+		my $locus_name = $datastore->get_scheme_warehouse_locus_name( $scheme_id, $locus );
+		my $qry = "SELECT COUNT(*) FROM mv_scheme_$scheme_id " . "WHERE $locus_name IN (SELECT value FROM $temp_table)";
+		$matching = $datastore->run_query($qry);
+	}
+	return {
+		matching   => 0 + $matching,
+		total      => 0 + $total,
+		proportion => $total ? $matching / $total : undef
+	};
+}
+
 sub _get_site_explorer_records {
 	my ( $self, $locus ) = @_;
 	my $q        = $self->{'cgi'};
@@ -3042,7 +3135,7 @@ sub _get_job_alignment_resource {
 
 sub _is_inspection_function {
 	my ( $self, $function ) = @_;
-	return scalar grep { $_ eq $function } qw(siteMembers proteinMembers sequenceWindow);
+	return scalar grep { $_ eq $function } qw(siteMembers proteinMembers sequenceWindow siteProfiles);
 }
 
 sub _sequence_inspection {
@@ -3060,7 +3153,8 @@ sub _sequence_inspection {
 	my %handlers = (
 		siteMembers    => sub { $self->_get_site_members($resource) },
 		proteinMembers => sub { $self->_get_protein_members($resource) },
-		sequenceWindow => sub { $self->_get_sequence_window($resource) }
+		sequenceWindow => sub { $self->_get_sequence_window($resource) },
+		siteProfiles   => sub { $self->_get_site_profiles($resource) },
 	);
 	my $handler  = $handlers{$function};
 	my $response = $handler ? $handler->() : undef;
@@ -3260,9 +3354,7 @@ sub _add_protein_site_members {
 	my $page = $self->_paginate_inspection_records( $matching, $pagination );
 	$response->{'protein_count'} = scalar @$matching;
 	$response->{'allele_count'}  = $allele_count;
-	$response->{'groups'}        = [
-		map { +{ id => $_->{'id'}, allele_count => scalar @{ $_->{'allele_ids'} } } } @$page
-	];
+	$response->{'groups'} = [ map { +{ id => $_->{'id'}, allele_count => scalar @{ $_->{'allele_ids'} } } } @$page ];
 	return;
 }
 

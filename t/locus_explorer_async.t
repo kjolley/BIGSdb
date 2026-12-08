@@ -500,17 +500,20 @@ subtest 'Weighted protein landscape data' => sub {
 		$sites,
 		{
 			data_type    => 'peptide',
-			unique_sites => $unique_sites
+			unique_sites => $unique_sites,
+			job_id       => 'BIGSdb_12345',
+			operation    => 'translate'
 		}
 	);
-	is( $data->{'data_type'},                                   'peptide', 'Peptide landscape' );
-	is( $data->{'sites'}->[2]->{'sequence_count'},              10,        'Ten allele definitions represented' );
-	is( $data->{'unique_sites'}->[2]->{'sequence_count'},       2,         'Two distinct proteins represented' );
-	is( $data->{'sites'}->[2]->{'conservation'},                0.9,       'Allele-weighted conservation' );
-	is( $data->{'unique_sites'}->[2]->{'conservation'},         0.5,       'Unique-protein-weighted conservation' );
-	is( $data->{'summaries'}->{'alleles'}->{'sequence_count'},  10,        'Allele-weighted summary' );
-	is( $data->{'summaries'}->{'proteins'}->{'sequence_count'}, 2,         'Unique-protein-weighted summary' );
-	ok( !exists $data->{'resource'}, 'No nucleotide Site Explorer resource' );
+	is( $data->{'data_type'},                                   'peptide',   'Peptide landscape' );
+	is( $data->{'sites'}->[2]->{'sequence_count'},              10,          'Ten allele definitions represented' );
+	is( $data->{'unique_sites'}->[2]->{'sequence_count'},       2,           'Two distinct proteins represented' );
+	is( $data->{'sites'}->[2]->{'conservation'},                0.9,         'Allele-weighted conservation' );
+	is( $data->{'unique_sites'}->[2]->{'conservation'},         0.5,         'Unique-protein-weighted conservation' );
+	is( $data->{'summaries'}->{'alleles'}->{'sequence_count'},  10,          'Allele-weighted summary' );
+	is( $data->{'summaries'}->{'proteins'}->{'sequence_count'}, 2,           'Unique-protein-weighted summary' );
+	is( $data->{'resource'}->{'operation'},                     'translate', 'Protein inspection operation preserved' );
+	is( $data->{'resource'}->{'job_id'}, 'BIGSdb_12345',                     'Protein inspection resource preserved' );
 };
 subtest 'Single dataset landscape compatibility' => sub {
 	my $plugin = make_plugin();
@@ -758,5 +761,79 @@ subtest 'Invalid sequence window parameters' => sub {
 	$q->param( width => 50 );
 	$q->param( limit => 101 );
 	ok( !$plugin->_get_sequence_window($resource), 'Excessive row count rejected' );
+};
+subtest 'Site profile allele identifiers' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	my $ids      = $plugin->_get_site_allele_ids(
+		$resource,
+		{
+			position => 2,
+			residue  => '-'
+		}
+	);
+	is_deeply( $ids, ['2'], 'Correct allele selected for profile calculation' );
+};
+subtest 'Protein site profile allele identifiers' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	my $ids      = $plugin->_get_site_allele_ids(
+		$resource,
+		{
+			position => 1,
+			residue  => 'M'
+		}
+	);
+	is_deeply( $ids, [ '1', '10', '2', '3' ], 'All constituent nucleotide alleles returned' );
+	$ids = $plugin->_get_site_allele_ids(
+		$resource,
+		{
+			position => 3,
+			residue  => 'V'
+		}
+	);
+	is_deeply( $ids, ['3'], 'Only alleles encoding matching protein returned' );
+};
+subtest 'Empty site profile membership' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	is_deeply(
+		$plugin->_get_site_allele_ids(
+			$resource,
+			{
+				position => 1,
+				residue  => 'G'
+			}
+		),
+		[],
+		'No matching allele definitions'
+	);
+};
+subtest 'Site profile response' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	$plugin->{'cgi'}->param( pos     => 3 );
+	$plugin->{'cgi'}->param( residue => 'V' );
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::LocusExplorer::_get_site_profile_counts = sub {
+			my ( $self, $locus, $ids ) = @_;
+			is( $locus, 'test_locus', 'Correct locus' );
+			is_deeply( $ids, ['3'], 'Correct nucleotide allele identifiers' );
+			return [
+				{
+					scheme_id  => 1,
+					name       => 'MLST',
+					matching   => 25,
+					total      => 100,
+					proportion => 0.25
+				}
+			];
+		};
+		my $result = $plugin->_get_site_profiles($resource);
+		is( $result->{'status'},                        'ok', 'Successful profile response' );
+		is( $result->{'allele_count'},                  1,    'One matching allele' );
+		is( $result->{'profiles'}->[0]->{'proportion'}, 0.25, 'Correct profile proportion' );
+	}
 };
 done_testing;

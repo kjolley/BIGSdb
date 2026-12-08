@@ -4056,6 +4056,125 @@ button.plugin:hover {
 }
 
 
+/* Integrated Locus Explorer site inspection */
+
+button.variation_inspect_residue {
+	width: 100%;
+	padding: 0.45em 0.6em;
+	border: 1px solid transparent;
+	border-radius: 0.4em;
+	background: transparent;
+	color: inherit;
+	text-align: left;
+	font: inherit;
+	cursor: pointer;
+}
+
+button.variation_inspect_residue:hover {
+	background: rgba(128, 128, 128, 0.07);
+}
+
+button.variation_inspect_residue[aria-pressed="true"] {
+	border-color: rgba(128, 128, 128, 0.5);
+	background: rgba(128, 128, 128, 0.1);
+}
+
+button.variation_inspect_residue:focus-visible {
+	outline: 2px solid currentColor;
+	outline-offset: 2px;
+}
+
+.variation_site_inspection {
+	margin-top: 1.2em;
+	padding: 1em;
+	border: 1px solid rgba(128, 128, 128, 0.25);
+	border-radius: 0.5em;
+}
+
+.variation_site_inspection h4 {
+	margin-top: 0.5em;
+}
+
+.variation_allele_grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
+	gap: 0.45em;
+	margin: 0.8em 0;
+}
+
+.variation_allele_id {
+	display: block;
+	padding: 0.45em 0.6em;
+	border: 1px solid rgba(128, 128, 128, 0.2);
+	border-radius: 0.3em;
+	text-align: center;
+	overflow-wrap: anywhere;
+	font-variant-numeric: tabular-nums;
+	user-select: text;
+}
+
+.variation_inspection_pagination {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.6em;
+	margin: 0.8em 0;
+	font-variant-numeric: tabular-nums;
+}
+
+.variation_protein_group_list {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+	gap: 0.5em;
+}
+
+button.variation_protein_group {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 0.4em;
+	padding: 0.8em;
+	border: 1px solid rgba(128, 128, 128, 0.25);
+	border-radius: 0.4em;
+	background: transparent;
+	color: inherit;
+	text-align: left;
+	font: inherit;
+	cursor: pointer;
+}
+
+button.variation_protein_group:hover {
+	background: rgba(128, 128, 128, 0.08);
+}
+
+.variation_protein_group span {
+	font-size: 0.85em;
+	opacity: 0.85;
+}
+
+.variation_protein_members,
+.variation_profile_results:not(:empty) {
+	margin-top: 1em;
+	padding-top: 1em;
+	border-top: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+.variation_copy_status {
+	font-size: 0.85em;
+}
+
+.variation_copy_status:empty {
+	display: none;
+}
+
+.variation_site_inspection[hidden],
+.variation_protein_members[hidden],
+.variation_inspection_hint[hidden] {
+	display: none;
+}
+
+
 .dropzone {
 	border: dashed 3px #666;
 	border-radius: 25px;
