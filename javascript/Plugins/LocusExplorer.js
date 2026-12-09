@@ -1078,9 +1078,33 @@ var BIGSdbLocusExplorer = (function() {
             this.$root.find('.sequence_width').val()
         );
 
-        this.selectPosition(
+        this.selectSequencePosition(
             this.selected + direction * width
         );
+    };
+
+    Landscape.prototype.selectSequencePosition = function(position) {
+        const navigation = this.$root.find(
+            '.sequence_navigation'
+        )[0];
+
+        const top = navigation
+            ? navigation.getBoundingClientRect().top
+            : null;
+
+        this.selectPosition(position);
+
+        if (navigation && top !== null) {
+            const difference =
+                navigation.getBoundingClientRect().top - top;
+
+            if (difference) {
+                window.scrollBy({
+                    top: difference,
+                    behavior: 'instant'
+                });
+            }
+        }
     };
 
     Landscape.prototype.getSequenceWindow = function() {
@@ -2091,7 +2115,7 @@ var BIGSdbLocusExplorer = (function() {
             );
 
             $button.on('click', function() {
-                self.selectPosition(position);
+                this.selectSequencePosition(position);
             });
 
             $cell.append($button);
@@ -2178,7 +2202,7 @@ var BIGSdbLocusExplorer = (function() {
         }
 
         $cell.on('click', function() {
-            self.selectPosition(position);
+            this.selectSequencePosition(position);
         });
 
         return $cell;
