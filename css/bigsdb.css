@@ -4079,9 +4079,9 @@ button.le_button.small_submit:disabled:hover {
 
 .locus_residue_map_section,
 .variation_site_panel {
-	border-top: 1px solid rgba(128, 128, 128, 0.25);
-	margin-top: 1.5em;
-	padding-top: 1em;
+	border-top: 1px solid var(--button-small-border);
+	margin-top: 1.2em;
+	padding-top: 0.8em;
 }
 
 .variation_legend {
@@ -4208,17 +4208,7 @@ button.le_button.small_submit:disabled:hover {
 	font-variant-numeric: tabular-nums;
 }
 
-.locus_variation_details {
-	margin: 1em 0;
-}
 
-.locus_variation_details>summary {
-	cursor: pointer;
-	font-weight: 600;
-	padding: 0.8em;
-	border: 1px solid rgba(128, 128, 128, 0.25);
-	border-radius: 0.4em;
-}
 
 @media (max-width: 600px) {
 
@@ -4240,12 +4230,6 @@ button.le_button.small_submit:disabled:hover {
 	}
 }
 
-
-.variation_region_finder {
-	border-top: 1px solid rgba(128, 128, 128, 0.25);
-	margin-top: 1.5em;
-	padding-top: 1em;
-}
 
 .variation_region_controls {
 	display: grid;
@@ -4347,17 +4331,6 @@ button.variation_inspect_residue:focus-visible {
 	outline-offset: 2px;
 }
 
-.variation_site_inspection {
-	margin-top: 1.2em;
-	padding: 1em;
-	border: 1px solid rgba(128, 128, 128, 0.25);
-	border-radius: 0.5em;
-}
-
-.variation_site_inspection h4 {
-	margin-top: 0.5em;
-}
-
 .variation_allele_grid {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
@@ -4439,22 +4412,104 @@ button.variation_protein_group:hover {
 
 /* Locus Explorer sequence alignment viewer */
 
-.variation_sequence_explorer {
-	margin-top: 1.5em;
-	padding-top: 1em;
-	border-top: 1px solid rgba(128, 128, 128, 0.25);
+
+/* Locus Explorer collapsible analytical panels */
+
+.le_details {
+	box-sizing: border-box;
+	min-width: 0;
+	margin: 0.8em 0;
+	padding: 0;
+	border: 1px solid var(--button-small-border);
+	border-radius: 5px;
+}
+
+.le_details > summary {
+	display: flex;
+	align-items: center;
+	gap: 0.7em;
+	padding: 0.8em 1em;
+	background: var(--bg-panel-alt);
+	color: var(--text);
+	border-radius: 4px;
+	font-weight: 600;
+	font-size: 1.05em;
+	list-style: none;
+	cursor: pointer;
+}
+
+.le_details > summary::-webkit-details-marker {
+	display: none;
+}
+
+.le_details > summary::marker {
+	content: "";
+}
+
+.le_details > summary > .fas {
+	width: 1.2em;
+	text-align: center;
+	opacity: 0.75;
+	flex-shrink: 0;
+}
+
+.le_details > summary::after {
+	content: "";
+	width: 0.45em;
+	height: 0.45em;
+	margin-left: auto;
+	margin-right: 0.15em;
+	border-right: 2px solid currentColor;
+	border-bottom: 2px solid currentColor;
+	transform: rotate(45deg);
+	flex-shrink: 0;
+	opacity: 0.7;
+}
+
+.le_details[open] > summary {
+	border-bottom: 1px solid var(--button-small-border);
+	border-radius: 4px 4px 0 0;
+}
+
+.le_details[open] > summary::after {
+	transform: rotate(225deg);
+}
+
+.le_details > summary:hover {
+	background: var(--button-small-bg-hover);
+}
+
+.le_details > summary:focus-visible {
+	outline: 2px solid var(--brand-primary);
+	outline-offset: -2px;
+}
+
+.le_details_content {
+	box-sizing: border-box;
+	min-width: 0;
+	padding: 1em;
+}
+
+.le_details_content > :first-child {
+	margin-top: 0;
+}
+
+.le_details_content > :last-child {
+	margin-bottom: 0;
+}
+
+.le_details[hidden] {
+	display: none;
+}
+
+.le_membership_actions {
+	padding-bottom: 0.8em;
+	border-bottom: 1px solid var(--button-small-border);
 }
 
 .variation_sequence_explorer[hidden],
 .sequence_filter_description[hidden] {
 	display: none;
-}
-
-.variation_sequence_explorer>summary {
-	cursor: pointer;
-	font-size: 1.15em;
-	font-weight: 600;
-	padding: 0.5em 0;
 }
 
 .sequence_position {
@@ -4614,14 +4669,6 @@ button.variation_protein_group:hover {
 .sequence_row_navigation:empty {
 	display: none;
 }
-
-.variation_site_inspection>summary {
-	cursor: pointer;
-	font-size: 1.15em;
-	font-weight: 600;
-	padding: 0.4em 0;
-}
-
 
 .locus_variation_controls select,
 .locus_variation_controls input[type="number"],

@@ -1577,6 +1577,11 @@ var BIGSdbLocusExplorer = (function() {
             return;
         }
 
+        const $inspectionPanel = this.$root.find(
+            '.variation_site_inspection'
+        );
+
+        const wasOpen = $inspectionPanel.prop('open');
         const sameSite = this.inspection &&
             this.inspection.position === this.selected &&
             this.inspection.residue === residue;
@@ -1616,8 +1621,9 @@ var BIGSdbLocusExplorer = (function() {
         this.updateSequenceFilterControl();
         this.updateSequenceExplorer();
 
-        this.$root.find('.variation_site_inspection')
-            .prop('hidden', false);
+        $inspectionPanel
+            .prop('hidden', false)
+            .prop('open', wasOpen);
 
         this.$root.find('.variation_inspection_heading').text(
             'Membership at position ' + state.position +
@@ -1815,6 +1821,15 @@ var BIGSdbLocusExplorer = (function() {
         $container.append($grid);
 
         this.displayedIds = ids.slice();
+		const $copy = this.$root.find(
+			'.variation_inspection_copy'
+		);
+
+		$copy.attr(
+			'title',
+			'Copy ' + ids.length.toLocaleString() +
+			' displayed allele identifiers'
+		);
 
         this.$root.find('.variation_inspection_copy')
             .prop('disabled', !ids.length);
@@ -2114,9 +2129,9 @@ var BIGSdbLocusExplorer = (function() {
                     : '\u00b7'
             );
 
-			$button.on('click', function() {
-				self.selectSequencePosition(position);
-			});
+            $button.on('click', function() {
+                self.selectSequencePosition(position);
+            });
 
             $cell.append($button);
 
@@ -2201,9 +2216,9 @@ var BIGSdbLocusExplorer = (function() {
             $cell.addClass('sequence_coloured');
         }
 
-		$cell.on('click', function() {
-			self.selectSequencePosition(position);
-		});
+        $cell.on('click', function() {
+            self.selectSequencePosition(position);
+        });
 
         return $cell;
     };
@@ -2312,14 +2327,13 @@ var BIGSdbLocusExplorer = (function() {
         $container.append($controls);
     };
 
+
     Landscape.prototype.inspectProteinGroup = function(groupId, offset) {
         const self = this;
         const state = this.inspection;
-
         if (!state) {
             return;
         }
-
         if (this.proteinRequest) {
             const previous = this.proteinRequest;
             this.proteinRequest = null;
@@ -2327,21 +2341,61 @@ var BIGSdbLocusExplorer = (function() {
         }
 
         this.displayedIds = [];
-
         this.$root.find('.variation_inspection_copy')
             .prop('disabled', true);
+        this.$root.find('.variation_copy_status').empty();
 
         const $panel = this.$root.find(
             '.variation_protein_members'
-        ).empty().prop('hidden', false);
+        );
 
-        $('<h4>').text(groupId + ' allele membership')
-            .appendTo($panel);
+        const sameGroup =
+            $panel.data('groupId') === groupId &&
+            $panel.find('.protein_members_status').length > 0;
 
-        const $status = $('<p>', {
-            role: 'status'
-        }).text('Retrieving allele identifiers...')
-            .appendTo($panel);
+        $panel.prop('hidden', false);
+
+        if (!sameGroup) {
+            $panel.empty().data('groupId', groupId);
+
+            $('<h4>').text(groupId + ' allele membership')
+                .appendTo($panel);
+
+            $('<p>', {
+                class: 'protein_members_status',
+                role: 'status'
+            }).appendTo($panel);
+
+            $('<div>', {
+                class: 'protein_members_ids'
+            }).appendTo($panel);
+
+            $('<div>', {
+                class: 'protein_members_navigation'
+            }).appendTo($panel);
+        }
+
+        const $status = $panel.find('.protein_members_status');
+        const $members = $panel.find('.protein_members_ids');
+        const $navigation = $panel.find('.protein_members_navigation');
+
+        $status.text(
+            sameGroup
+                ? 'Updating allele identifiers...'
+                : 'Retrieving allele identifiers...'
+        );
+
+        $members.addClass('le_updating')
+            .attr('aria-busy', 'true')
+            .prop('inert', true);
+
+        $navigation.find('button').prop('disabled', true);
+
+        function showError(message) {
+            $status.text(message);
+            $members.empty();
+            $navigation.empty();
+        }
 
         const request = this.requestInspection('proteinMembers', {
             group_id: groupId,
@@ -2358,8 +2412,9 @@ var BIGSdbLocusExplorer = (function() {
             }
 
             if (result.status !== 'ok') {
-                $status.text(
-                    result.message || 'Protein membership is unavailable.'
+                showError(
+                    result.message ||
+                    'Protein membership is unavailable.'
                 );
                 return;
             }
@@ -2369,13 +2424,9 @@ var BIGSdbLocusExplorer = (function() {
                 ' constituent allele definition(s).'
             );
 
-            const $members = $('<div>').appendTo($panel);
-
             self.renderAlleleIds(
-                $members, result.allele_ids
+                $members.empty(), result.allele_ids
             );
-
-            const $navigation = $('<div>').appendTo($panel);
 
             self.renderInspectionPagination(
                 $navigation,
@@ -2390,17 +2441,20 @@ var BIGSdbLocusExplorer = (function() {
             if (status !== 'abort' &&
                 self.inspection === state &&
                 self.proteinRequest === request) {
-                $status.text('Unable to retrieve protein membership.');
+                showError('Unable to retrieve protein membership.');
             }
         });
 
         request.always(function() {
             if (self.proteinRequest === request) {
                 self.proteinRequest = null;
+
+                $members.removeClass('le_updating')
+                    .attr('aria-busy', 'false')
+                    .prop('inert', false);
             }
         });
     };
-
 
     Landscape.prototype.copyInspectionIds = function() {
         const $status = this.$root.find('.variation_copy_status');

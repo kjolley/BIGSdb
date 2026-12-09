@@ -1043,11 +1043,15 @@ sub _print_variation_results {
 	if ( keys %freqs ) {
 		my ( $buffer, undef ) = $self->get_freq_table( \%freqs, $locus_info );
 		if ($buffer) {
-			say q(<details class="locus_variation_details">);
-			say q(<summary>Detailed residue frequency table</summary>);
-			say $buffer;
-			say q(</details>);
-		}
+	say q(<details class="locus_variation_details le_details">);
+	say q(<summary>);
+	say q(<span class="fas fa-table" aria-hidden="true"></span>);
+	say q(<span>Detailed residue frequency table</span>);
+	say q(</summary>);
+	say q(<div class="le_details_content scrollable">);
+	say $buffer;
+	say q(</div></details>);
+}
 	}
 	$self->_print_variation_downloads( $records, $sites, $data_type );
 	return;
@@ -1244,8 +1248,12 @@ sub _print_variation_landscape {
 
 sub _print_sequence_explorer {
 	my ( $self, $length ) = @_;
-	say q(<details class="variation_sequence_explorer" hidden>);
-	say q(<summary>Sequence Explorer</summary>);
+say q(<details class="variation_sequence_explorer le_details" hidden>);
+say q(<summary>);
+say q(<span class="fas fa-align-left" aria-hidden="true"></span>);
+say q(<span>Sequence Explorer</span>);
+say q(</summary>);
+say q(<div class="le_details_content">);
 	say q(<div class="locus_variation_controls">);
 	say q(<label>Sequences <select class="sequence_filter">);
 	say q(<option value="all">All sequences</option>);
@@ -1275,7 +1283,7 @@ sub _print_sequence_explorer {
 	say q(<div class="sequence_row_navigation"></div>);
 	say q(<p class="comment">Consensus is calculated from the complete alignment, )
 	  . q(not just the displayed sequences. All coordinates are alignment positions.</p>);
-	say q(</details>);
+	say q(</div></details>);
 	return;
 }
 
@@ -1347,8 +1355,12 @@ sub _get_variation_fasta_files {
 
 sub _print_region_finder {
 	my ( $self, $length, $data_type ) = @_;
-	say q(<section class="variation_region_finder">);
-	say q(<h3>Region finder</h3>);
+	say q(<details class="variation_region_finder le_details">);
+say q(<summary>);
+say q(<span class="fas fa-chart-line" aria-hidden="true"></span>);
+say q(<span>Region finder</span>);
+say q(</summary>);
+say q(<div class="le_details_content">);
 	say q(<div class="locus_variation_controls">);
 	say q(<label>Region type <select class="variation_region_type">);
 	say q(<option value="conserved">Conserved regions</option>);
@@ -1415,7 +1427,7 @@ sub _print_region_finder {
 	say q(<p><button type="button" class="button le_button variation_region_download">)
 	  . q(<span class="fas fa-download" aria-hidden="true"></span> )
 	  . q(Download region statistics</button></p>);
-	say q(</section>);
+	say q(</div></details>);
 	return;
 }
 
@@ -1472,33 +1484,40 @@ sub _print_selected_site_panel {
 
 sub _print_site_membership_panel {
 	my ($self) = @_;
-	say q(<details class="variation_site_inspection" hidden>);
-	say q(<summary>Allele and protein membership</summary>);
-	say q(<section class="variation_site_inspection" hidden>);
+	say q(<details class="variation_site_inspection le_details" hidden>);
+	say q(<summary>);
+	say q(<span class="fas fa-list" aria-hidden="true"></span>);
+	say q(<span>Allele and protein membership</span>);
+	say q(</summary>);
+	say q(<div class="le_details_content">);
 	say q(<h4 class="variation_inspection_heading"></h4>);
 	say q(<p class="variation_inspection_status" role="status"></p>);
+	$self->_print_membership_actions;
+	say q(<p class="variation_copy_status" role="status"></p>);
 	say q(<div class="variation_inspection_members"></div>);
 	say q(<div class="variation_inspection_navigation"></div>);
 	say q(<div class="variation_protein_members" hidden></div>);
-	say q(<div class="locus_variation_controls">);
+	say q(<div class="variation_profile_results"></div>);
+	say q(<p><a class="variation_site_link" hidden>)
+	  . q(Open standalone Site Explorer )
+	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></a></p>);
+	say q(</div></details>);
+	return;
+}
+
+sub _print_membership_actions {
+	my ($self) = @_;
+	say q(<div class="locus_variation_controls le_membership_actions">);
+	say q(<button type="button" class="button le_button variation_inspection_sequences" disabled>)
+	  . q(<span class="fas fa-align-left" aria-hidden="true"></span> )
+	  . q(View matching sequences</button>);
 	say q(<button type="button" class="button le_button variation_inspection_copy" disabled>)
 	  . q(<span class="fas fa-copy" aria-hidden="true"></span> )
 	  . q(Copy displayed IDs</button>);
 	say q(<button type="button" class="button le_button variation_inspection_profiles" disabled>)
 	  . q(<span class="fas fa-chart-bar" aria-hidden="true"></span> )
 	  . q(Calculate scheme profiles</button>);
-	say q(<button type="button" class="button le_button variation_inspection_sequences" disabled>)
-	  . q(<span class="fas fa-align-left" aria-hidden="true"></span> )
-	  . q(View matching sequences</button>);
 	say q(</div>);
-	say q(<p class="variation_copy_status" role="status"></p>);
-	say q(<div class="variation_profile_results"></div>);
-	say q(</section>);
-	say q(<p><a class="variation_site_link" hidden>)
-	  . q(Open standalone Site Explorer )
-	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></a></p>);
-	say q(</section>);
-	say q(</details>);
 	return;
 }
 
