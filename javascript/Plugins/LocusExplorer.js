@@ -2378,25 +2378,28 @@ var BIGSdbLocusExplorer = (function() {
             scope: 'row'
         }).appendTo($row);
 
-        $('<span>', {
-            class: 'sequence_record_id'
-        }).text(record.id).appendTo($identifier);
+		if (result.operation === 'translate') {
+			$('<button>', {
+				type: 'button',
+				class: 'sequence_record_id le_record_link',
+				title: 'View constituent alleles for ' + record.id
+			}).text(record.id).on('click', function() {
+				self.showProteinMembership(record.id);
+			}).appendTo($identifier);
+		} else {
+			this.createAlleleLink(record.id)
+				.addClass('sequence_record_id')
+				.appendTo($identifier);
+		}
 
-        if (record.allele_count !== undefined) {
-            if (result.operation === 'translate') {
-                $('<button>', {
-                    type: 'button',
-                    class: 'sequence_record_id le_record_link',
-                    title: 'View constituent alleles for ' + record.id
-                }).text(record.id).on('click', function() {
-                    self.showProteinMembership(record.id);
-                }).appendTo($identifier);
-            } else {
-                this.createAlleleLink(record.id)
-                    .addClass('sequence_record_id')
-                    .appendTo($identifier);
-            }
-        }
+		if (record.allele_count !== undefined) {
+			$('<span>', {
+				class: 'sequence_record_weight',
+				title: 'Number of nucleotide allele definitions'
+			}).text(
+				' (' + record.allele_count.toLocaleString() + ')'
+			).appendTo($identifier);
+		}
 
         record.sequence.split('').forEach(function(residue, index) {
             self.createSequenceCell(
