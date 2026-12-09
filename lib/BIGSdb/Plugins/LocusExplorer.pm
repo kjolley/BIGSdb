@@ -2886,12 +2886,14 @@ sub _get_matching_profile_page {
 	my $datastore   = $self->{'datastore'};
 	my $scheme_id   = $scheme->{'id'};
 	my $primary_key = $scheme->{'primary_key'};
+	my $pk_info     = $datastore->get_scheme_field_info( $scheme_id, $primary_key );
+	my $order_by    = $pk_info->{'type'} eq 'integer' ? "lpad($primary_key,20,'0')" : $primary_key;
 	my $visibility  = $self->_get_profile_visibility_clause($scheme_id);
 	my $locus_name  = $datastore->get_scheme_warehouse_locus_name( $scheme_id, $locus );
 	my $where       = "WHERE $locus_name IN (SELECT value FROM $temp_table)" . $visibility->{'sql'};
 	my $total = $datastore->run_query( "SELECT COUNT(*) FROM mv_scheme_$scheme_id $where", $visibility->{'params'} );
 	my $ids   = $datastore->run_query(
-		"SELECT $primary_key FROM mv_scheme_$scheme_id $where " . "ORDER BY $primary_key LIMIT ? OFFSET ?",
+		"SELECT $primary_key FROM mv_scheme_$scheme_id $where ORDER BY $order_by LIMIT ? OFFSET ?",
 		[ @{ $visibility->{'params'} }, $pagination->{'limit'}, $pagination->{'offset'} ],
 		{ fetch => 'col_arrayref' }
 	);
