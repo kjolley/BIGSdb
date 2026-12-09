@@ -752,16 +752,32 @@ sub _print_overview_locus_link {
 
 sub _print_overview_summary {
 	my ( $self, $context, $stats ) = @_;
+
 	my $summary = $self->_get_overview_summary( $context, $stats );
+	$self->_print_metrics($summary);
+
+	return;
+}
+
+sub _print_metrics {
+	my ( $self, $metrics ) = @_;
+
 	say q(<div class="locus_explorer_metrics">);
-	foreach my $metric (@$summary) {
+
+	foreach my $metric (@$metrics) {
 		my ( $label, $value ) = @$metric;
+
+		$label = CGI::escapeHTML($label);
+		$value = CGI::escapeHTML( $value // '-' );
+
 		say q(<div class="locus_explorer_metric">);
 		say qq(<div class="locus_explorer_metric_label">$label</div>);
 		say qq(<div class="locus_explorer_metric_value">$value</div>);
 		say q(</div>);
 	}
+
 	say q(</div>);
+
 	return;
 }
 
@@ -1120,15 +1136,7 @@ sub _print_variation_summary {
 	  if $summary->{'positions_with_stops'};
 	say q(<div class="box">);
 	say qq(<h3>$cleaned</h3>);
-	say q(<div class="locus_variation_summary">);
-
-	foreach my $item (@items) {
-		say q(<div class="locus_variation_stat">);
-		say qq(<span class="locus_variation_stat_label">$item->[0]</span>);
-		say qq(<strong>$item->[1]</strong>);
-		say q(</div>);
-	}
-	say q(</div>);
+	$self->_print_metrics( \@items );
 	say q(<p class="comment">Statistics describe the selected allele definitions, )
 	  . q(not isolate frequencies. Position categories may overlap. )
 	  . q(Mean statistics exclude positions where the metric is undefined.</p>);
@@ -1610,59 +1618,84 @@ sub _format_variation_value {
 	  : '-';
 }
 
+
 sub _print_translation_summary {
 	my ( $self, $locus, $resources ) = @_;
-	my $summary       = $resources->{'summary'};
-	my $metadata      = $resources->{'metadata'};
-	my $cleaned       = $self->clean_locus($locus);
-	my $allele_count  = $summary->{'allele_count'};
+
+	my $summary  = $resources->{'summary'};
+	my $metadata = $resources->{'metadata'};
+	my $cleaned  = $self->clean_locus($locus);
+
+	say q(<div class="box" id="translation_summary">);
+	say qq(<h3>$cleaned</h3>);
+	say qq(<p>ORF: $metadata->{'orf'}; )
+	  . qq(genetic code: $metadata->{'translation_table'}.</p>);
+
+	$self->_print_metrics(
+		$self->_get_translation_metrics($summary)
+	);
+
+	say q(<h3>Translation quality</h3>);
+
+	$self->_print_metrics(
+		$self->_get_translation_quality_metrics($summary)
+	);
+
+	say q(<p class="comment">Protein representation is calculated from allele definitions, )
+	  . q(not isolate frequencies. Translation quality categories may overlap.</p>);
+	say q(</div>);
+
+	return;
+}
+
+sub _get_translation_metrics {
+	my ( $self, $summary ) = @_;
+
 	my $protein_count = $summary->{'aligned_protein_count'};
+
 	my $alleles_per_protein =
 	  $protein_count
-	  ? BIGSdb::Utils::decimal_place( $summary->{'translated_allele_count'} / $protein_count, 2 )
+	  ? BIGSdb::Utils::decimal_place(
+		$summary->{'translated_allele_count'} / $protein_count, 2
+	  )
 	  : '-';
+
 	my $length_range = '-';
 
 	if ( defined $summary->{'min_length'} ) {
 		$length_range =
-			$summary->{'min_length'} == $summary->{'max_length'}
+		  $summary->{'min_length'} == $summary->{'max_length'}
 		  ? $summary->{'min_length'}
 		  : "$summary->{'min_length'}-$summary->{'max_length'}";
 	}
+
 	my $mean_length =
 	  defined $summary->{'mean_length'}
 	  ? BIGSdb::Utils::decimal_place( $summary->{'mean_length'}, 2 )
 	  : '-';
-	say q(<div class="box" id="translation_summary">);
-	say qq(<h3>$cleaned</h3>);
-	say qq(<p>ORF: $metadata->{'orf'}; ) . qq(genetic code: $metadata->{'translation_table'}.</p>);
-	my @rows = (
-		[ 'Allele definitions',              $allele_count ],
-		[ 'Distinct non-empty proteins',     $protein_count ],
-		[ 'Mean alleles per protein',        $alleles_per_protein ],
-		[ 'Protein length range (aa)',       $length_range ],
-		[ 'Mean protein length (aa)',        $mean_length ],
-		[ 'Non-empty translations',          $summary->{'translated_allele_count'} ],
+
+	return [
+		[ 'Allele definitions',          $summary->{'allele_count'} ],
+		[ 'Distinct non-empty proteins', $protein_count ],
+		[ 'Mean alleles per protein',    $alleles_per_protein ],
+		[ 'Protein length range (aa)',   $length_range ],
+		[ 'Mean protein length (aa)',    $mean_length ],
+		[ 'Non-empty translations',      $summary->{'translated_allele_count'} ]
+	];
+}
+
+sub _get_translation_quality_metrics {
+	my ( $self, $summary ) = @_;
+
+	return [
 		[ 'Empty translations',              $summary->{'empty_translation_count'} ],
 		[ 'Alleles with internal stops',     $summary->{'alleles_with_internal_stops'} ],
 		[ 'Alleles with terminal stops',     $summary->{'alleles_with_terminal_stop'} ],
 		[ 'Alleles with ambiguous residues', $summary->{'alleles_with_ambiguity'} ],
 		[ 'Alleles with incomplete codons',  $summary->{'alleles_with_incomplete_codon'} ]
-	);
-	say q(<table class="resultstable">);
-	say q(<thead><tr><th>Statistic</th><th>Value</th></tr></thead><tbody>);
-	my $td = 1;
-
-	foreach my $row (@rows) {
-		say qq(<tr class="td$td"><td>$row->[0]</td><td>$row->[1]</td></tr>);
-		$td = $td == 1 ? 2 : 1;
-	}
-	say q(</tbody></table>);
-	say q(<p class="comment">Protein representation is calculated from allele definitions, )
-	  . q(not isolate frequencies. Translation quality categories may overlap.</p>);
-	say q(</div>);
-	return;
+	];
 }
+
 
 sub _print_translation_downloads {
 	my ( $self, $resources ) = @_;
@@ -1840,7 +1873,7 @@ sub _print_protein_weighting_controls {
 	say q(</select></label>);
 	say q(</div>);
 	say q(<p class="comment variation_weighting_description"></p>);
-	say q(<div class="locus_variation_summary variation_weighted_summary"></div>);
+	say q(<div class="locus_explorer_metrics variation_weighted_summary"></div>);
 	return;
 }
 

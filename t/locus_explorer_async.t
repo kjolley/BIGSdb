@@ -531,7 +531,7 @@ subtest 'Single dataset landscape compatibility' => sub {
 	ok( !exists $data->{'unique_sites'}, 'No additional weighting dataset' );
 	ok( !exists $data->{'summaries'},    'No weighted summary' );
 	is( $data->{'resource'}->{'job_id'}, 'BIGSdb_12345', 'Site Explorer resource preserved' );
-	is( $data->{'dbtype'},               'sequences',       'Database type available for nomenclature links' );
+	is( $data->{'dbtype'},               'sequences',    'Database type available for nomenclature links' );
 };
 subtest 'Weighted protein variation downloads' => sub {
 	my $plugin = make_plugin();
@@ -960,5 +960,63 @@ subtest 'Allele information links' => sub {
 	like( $link, qr/target="_blank"/, 'Opens in new tab' );
 	$plugin->{'system'}->{'dbtype'} = 'isolates';
 	is( $plugin->_get_allele_info_link( 'test_locus', 'A&B' ), 'A&amp;B', 'No nomenclature link in isolate database' );
+};
+subtest 'Translation dashboard metrics' => sub {
+	my $plugin  = make_plugin();
+	my $summary = {
+		allele_count            => 12,
+		aligned_protein_count   => 3,
+		translated_allele_count => 11,
+		min_length              => 528,
+		max_length              => 665,
+		mean_length             => 581.75
+	};
+	my $metrics = $plugin->_get_translation_metrics($summary);
+	my %values  = map { $_->[0] => $_->[1] } @$metrics;
+	is( scalar @$metrics,                       6,         'Six translation metrics' );
+	is( $values{'Allele definitions'},          12,        'Allele count' );
+	is( $values{'Distinct non-empty proteins'}, 3,         'Protein count' );
+	is( $values{'Mean alleles per protein'},    3.67,      'Mean representation' );
+	is( $values{'Protein length range (aa)'},   '528-665', 'Length range' );
+	is( $values{'Mean protein length (aa)'},    581.75,    'Mean length' );
+	is( $values{'Non-empty translations'},      11,        'Translated allele count' );
+};
+subtest 'Empty translation dashboard metrics' => sub {
+	my $plugin  = make_plugin();
+	my $metrics = $plugin->_get_translation_metrics(
+		{
+			allele_count            => 5,
+			aligned_protein_count   => 0,
+			translated_allele_count => 0
+		}
+	);
+	my %values = map { $_->[0] => $_->[1] } @$metrics;
+	is( $values{'Distinct non-empty proteins'}, 0,   'Zero proteins' );
+	is( $values{'Mean alleles per protein'},    '-', 'Undefined mean representation' );
+	is( $values{'Protein length range (aa)'},   '-', 'Undefined length range' );
+	is( $values{'Mean protein length (aa)'},    '-', 'Undefined mean length' );
+};
+subtest 'Translation quality dashboard metrics' => sub {
+	my $plugin  = make_plugin();
+	my $metrics = $plugin->_get_translation_quality_metrics(
+		{
+			empty_translation_count       => 1,
+			alleles_with_internal_stops   => 2,
+			alleles_with_terminal_stop    => 8,
+			alleles_with_ambiguity        => 0,
+			alleles_with_incomplete_codon => 3
+		}
+	);
+	is_deeply(
+		$metrics,
+		[
+			[ 'Empty translations',              1 ],
+			[ 'Alleles with internal stops',     2 ],
+			[ 'Alleles with terminal stops',     8 ],
+			[ 'Alleles with ambiguous residues', 0 ],
+			[ 'Alleles with incomplete codons',  3 ]
+		],
+		'All translation quality metrics preserved'
+	);
 };
 done_testing;
