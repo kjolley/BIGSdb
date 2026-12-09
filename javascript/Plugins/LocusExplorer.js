@@ -306,6 +306,8 @@ var BIGSdbLocusExplorer = (function() {
         this.sequenceFilter = null;
         this.sequenceSelectionMode = 'all';
         this.sequenceCustomIds = [];
+        this.sequenceProteinRequest = null;
+				this.profileMembersRequest = null;
         this.bindControls();
         this.initialiseSequenceExplorer();
         this.bindInspectionControls();
@@ -315,6 +317,144 @@ var BIGSdbLocusExplorer = (function() {
         this.initialiseRegionFinder();
         this.renderWeightedSummary();
     }
+	
+	Landscape.prototype.loadProfileMembers = function(schemeId, offset) {
+		const self = this;
+		const state = this.inspection;
+
+		if (!state || this.data.dbtype !== 'seqdef') {
+			return;
+		}
+
+		if (this.profileMembersRequest) {
+			const previous = this.profileMembersRequest;
+			this.profileMembersRequest = null;
+			previous.abort();
+		}
+
+		const $panel = this.$root.find(
+			'.variation_profile_members'
+		);
+
+		const sameScheme = !$panel.prop('hidden') &&
+			$panel.data('schemeId') === schemeId;
+
+		$panel.prop('hidden', false)
+			.data('schemeId', schemeId);
+
+		if (!sameScheme) {
+			$panel.empty();
+
+			$('<h4>', {
+				class: 'profile_members_heading'
+			}).text('Matching profiles').appendTo($panel);
+
+			$('<p>', {
+				class: 'profile_members_status',
+				role: 'status'
+			}).appendTo($panel);
+
+			$('<div>', {
+				class: 'profile_members_ids'
+			}).appendTo($panel);
+
+			$('<div>', {
+				class: 'profile_members_navigation'
+			}).appendTo($panel);
+		}
+
+		const $status = $panel.find('.profile_members_status');
+		const $members = $panel.find('.profile_members_ids');
+		const $navigation = $panel.find('.profile_members_navigation');
+
+		$status.text('Retrieving matching profiles...');
+
+		$members.addClass('le_updating')
+			.attr('aria-busy', 'true')
+			.prop('inert', true);
+
+		$navigation.find('button').prop('disabled', true);
+
+		function showError(message) {
+			$status.text(message);
+			$members.empty();
+			$navigation.empty();
+		}
+
+		const request = this.requestInspection(
+			'siteProfileMembers', {
+				pos: state.position,
+				residue: state.residue,
+				scheme_id: schemeId,
+				offset: offset,
+				limit: 50
+			}
+		);
+
+		this.profileMembersRequest = request;
+
+		request.done(function(result) {
+			if (self.inspection !== state ||
+				self.profileMembersRequest !== request) {
+				return;
+			}
+
+			if (result.status !== 'ok') {
+				showError(
+					result.message ||
+					'Profile membership is unavailable.'
+				);
+				return;
+			}
+
+			$panel.find('.profile_members_heading').text(
+				result.name + ' — ' + result.primary_key
+			);
+
+			$status.text(
+				result.total.toLocaleString() +
+				' matching profile(s).'
+			);
+
+			self.renderNomenclatureIds(
+				$members.empty(),
+				result.profile_ids,
+				function(id) {
+					return self.createProfileLink(
+						result.scheme_id, id
+					);
+				}
+			);
+
+			self.renderInspectionPagination(
+				$navigation,
+				result,
+				function(nextOffset) {
+					self.loadProfileMembers(
+						schemeId, nextOffset
+					);
+				}
+			);
+		});
+
+		request.fail(function(xhr, status) {
+			if (status !== 'abort' &&
+				self.inspection === state &&
+				self.profileMembersRequest === request) {
+				showError('Unable to retrieve matching profiles.');
+			}
+		});
+
+		request.always(function() {
+			if (self.profileMembersRequest === request) {
+				self.profileMembersRequest = null;
+
+				$members.removeClass('le_updating')
+					.attr('aria-busy', 'false')
+					.prop('inert', false);
+			}
+		});
+	};
 
 
     Landscape.prototype.canInspect = function() {
@@ -1833,17 +1973,15 @@ var BIGSdbLocusExplorer = (function() {
     };
 
     Landscape.prototype.renderAlleleIds = function($container, ids) {
-        const $grid = $('<div>', {
-            class: 'variation_allele_grid'
-        });
+		const self = this;
 
-        ids.forEach(function(id) {
-            $('<span>', {
-                class: 'variation_allele_id'
-            }).text(id).appendTo($grid);
-        });
-
-        $container.append($grid);
+		this.renderNomenclatureIds(
+			$container,
+			ids,
+			function(id) {
+				return self.createAlleleLink(id);
+			}
+		);
 
         this.displayedIds = ids.slice();
         const $copy = this.$root.find(
@@ -1911,6 +2049,26 @@ var BIGSdbLocusExplorer = (function() {
         this.loadSequenceWindow(parameters);
     };
 
+	Landscape.prototype.loadProteinSequence = function(groupId) {
+		this.setSequenceSelectionMode('proteins');
+
+		this.$root.find('.sequence_selection_ids')
+			.val(groupId);
+
+		const $viewer = this.$root.find(
+			'.variation_sequence_explorer'
+		);
+
+		$viewer.prop('open', true);
+
+		this.loadSelectedSequenceIds();
+
+		if ($viewer[0]) {
+			$viewer[0].scrollIntoView({
+				block: 'start'
+			});
+		}
+	};
 
     Landscape.prototype.loadSequenceWindow = function(parameters) {
         const self = this;
@@ -2225,12 +2383,19 @@ var BIGSdbLocusExplorer = (function() {
         }).text(record.id).appendTo($identifier);
 
         if (record.allele_count !== undefined) {
-            $('<span>', {
-                class: 'sequence_record_weight',
-                title: 'Number of nucleotide allele definitions'
-            }).text(
-                ' (' + record.allele_count.toLocaleString() + ')'
-            ).appendTo($identifier);
+            if (result.operation === 'translate') {
+                $('<button>', {
+                    type: 'button',
+                    class: 'sequence_record_id le_record_link',
+                    title: 'View constituent alleles for ' + record.id
+                }).text(record.id).on('click', function() {
+                    self.showProteinMembership(record.id);
+                }).appendTo($identifier);
+            } else {
+                this.createAlleleLink(record.id)
+                    .addClass('sequence_record_id')
+                    .appendTo($identifier);
+            }
         }
 
         record.sequence.split('').forEach(function(residue, index) {
@@ -2611,7 +2776,7 @@ var BIGSdbLocusExplorer = (function() {
 
     Landscape.prototype.renderSiteProfiles = function($container, profiles) {
         $container.empty();
-
+		const self = this;
         $('<h4>').text('Scheme profiles').appendTo($container);
 
         if (!profiles.length) {
@@ -2645,25 +2810,46 @@ var BIGSdbLocusExplorer = (function() {
                 class: index % 2 ? 'td2' : 'td1'
             });
 
-            [
-                profile.name,
-                profile.matching.toLocaleString(),
-                profile.total.toLocaleString(),
-                percentage(profile.proportion)
-            ].forEach(function(value) {
-                $('<td>').text(value).appendTo($row);
-            });
+			$('<td>').text(profile.name).appendTo($row);
+
+			const $matching = $('<td>').appendTo($row);
+
+			if (profile.matching && self.data.dbtype === 'seqdef') {
+				$('<button>', {
+					type: 'button',
+					class: 'le_record_link',
+					title: 'View matching ' + profile.name + ' profiles'
+				}).text(
+					profile.matching.toLocaleString()
+				).on('click', function() {
+					self.loadProfileMembers(profile.scheme_id, 0);
+				}).appendTo($matching);
+			} else {
+				$matching.text(profile.matching.toLocaleString());
+			}
+
+			$('<td>').text(
+				profile.total.toLocaleString()
+			).appendTo($row);
+
+			$('<td>').text(
+				percentage(profile.proportion)
+			).appendTo($row);
 
             $body.append($row);
         });
 
         $container.append($table);
+		$('<section>', {
+			class: 'variation_profile_members',
+			hidden: true
+		}).appendTo($container);
 
         $('<p>', {
             class: 'comment'
         }).text(
-            'Percentages are calculated from all defined profiles ' +
-            'in each scheme, not isolate frequencies.'
+			'Percentages are calculated from all accessible defined ' +
+			'profiles in each scheme, not isolate frequencies.'
         ).appendTo($container);
     };
 
@@ -2868,15 +3054,17 @@ var BIGSdbLocusExplorer = (function() {
             }
         });
 
-		
-		$viewer.find('.sequence_filter').on('change', function() {
-			self.setSequenceSelectionMode(this.value);
-		});
 
-		$viewer.find('.sequence_load_ids').on('click', function() {
-			self.loadSelectedSequenceIds();
-		});
+        $viewer.find('.sequence_filter').on('change', function() {
+            self.setSequenceSelectionMode(this.value);
+        });
 
+        $viewer.find('.sequence_load_ids').on('click', function() {
+            self.loadSelectedSequenceIds();
+        });
+		$viewer.find('.sequence_protein_close').on('click', function() {
+			self.closeSequenceProteinMembership();
+		});
     };
 
     Landscape.prototype.setSequenceSelectionMode = function(mode) {
@@ -2911,7 +3099,158 @@ var BIGSdbLocusExplorer = (function() {
 
         this.updateSequenceExplorer();
     };
+	
+	Landscape.prototype.closeSequenceProteinMembership = function() {
+		const request = this.sequenceProteinRequest;
 
+		this.sequenceProteinRequest = null;
+
+		if (request) {
+			request.abort();
+		}
+
+		this.$root.find('.sequence_protein_members')
+			.prop('hidden', true);
+
+		this.$root.find(
+			'.sequence_protein_ids, ' +
+			'.sequence_protein_navigation, ' +
+			'.sequence_protein_status'
+		).empty();
+	};
+	
+	
+	
+	Landscape.prototype.showProteinMembership = function(groupId, offset = 0) {
+		const self = this;
+
+		if (this.data.resource.operation !== 'translate') {
+			return;
+		}
+
+		if (this.sequenceProteinRequest) {
+			const previous = this.sequenceProteinRequest;
+			this.sequenceProteinRequest = null;
+			previous.abort();
+		}
+
+		const $panel = this.$root.find(
+			'.sequence_protein_members'
+		);
+
+		const sameGroup = !$panel.prop('hidden') &&
+			$panel.data('groupId') === groupId;
+
+		const $status = $panel.find('.sequence_protein_status');
+		const $members = $panel.find('.sequence_protein_ids');
+		const $navigation = $panel.find(
+			'.sequence_protein_navigation'
+		);
+
+		$panel.data('groupId', groupId)
+			.prop('hidden', false);
+
+		$panel.find('.sequence_protein_heading')
+			.text(groupId + ' — allele membership');
+
+		if (!sameGroup) {
+			$members.empty();
+			$navigation.empty();
+		}
+
+		$status.text('Retrieving allele identifiers...');
+
+		$members.addClass('le_updating')
+			.attr('aria-busy', 'true')
+			.prop('inert', true);
+
+		$navigation.find('button').prop('disabled', true);
+
+		function showError(message) {
+			$status.text(message);
+			$members.empty();
+			$navigation.empty();
+		}
+
+		const request = this.requestInspection('proteinMembers', {
+			group_id: groupId,
+			offset: offset,
+			limit: 50
+		});
+
+		this.sequenceProteinRequest = request;
+
+		request.done(function(result) {
+			if (self.sequenceProteinRequest !== request) {
+				return;
+			}
+
+			if (result.status !== 'ok') {
+				showError(
+					result.message ||
+					'Protein membership is unavailable.'
+				);
+				return;
+			}
+
+			$status.text(
+				result.allele_count.toLocaleString() +
+				' constituent allele definition(s).'
+			);
+
+			self.renderNomenclatureIds(
+				$members.empty(),
+				result.allele_ids,
+				function(id) {
+					return self.createAlleleLink(id);
+				}
+			);
+
+			self.renderInspectionPagination(
+				$navigation,
+				result,
+				function(nextOffset) {
+					self.showProteinMembership(
+						groupId, nextOffset
+					);
+				}
+			);
+		});
+
+		request.fail(function(xhr, status) {
+			if (status !== 'abort' &&
+				self.sequenceProteinRequest === request) {
+				showError('Unable to retrieve protein membership.');
+			}
+		});
+
+		request.always(function() {
+			if (self.sequenceProteinRequest === request) {
+				self.sequenceProteinRequest = null;
+
+				$members.removeClass('le_updating')
+					.attr('aria-busy', 'false')
+					.prop('inert', false);
+			}
+		});
+	};
+	
+	Landscape.prototype.renderNomenclatureIds = function(
+		$container, ids, createLink
+	) {
+		const $grid = $('<div>', {
+			class: 'variation_allele_grid'
+		});
+
+		ids.forEach(function(id) {
+			createLink(id)
+				.addClass('variation_allele_id')
+				.appendTo($grid);
+		});
+
+		$container.append($grid);
+	};
+	
     Landscape.prototype.loadSelectedSequenceIds = function() {
         const mode = this.sequenceSelectionMode;
 
@@ -2958,6 +3297,60 @@ var BIGSdbLocusExplorer = (function() {
         this.updateSequenceExplorer();
     };
 
+    Landscape.prototype.getNomenclatureLink = function(page, parameters) {
+        if (this.data.dbtype !== 'seqdef') {
+            return null;
+        }
+
+        const resource = this.data.resource;
+
+        if (!resource) {
+            return null;
+        }
+
+        return this.data.script + '?' + $.param(
+            Object.assign({
+                db: resource.db,
+                page: page
+            }, parameters)
+        );
+    };
+
+    Landscape.prototype.createAlleleLink = function(id) {
+        const url = this.getNomenclatureLink('alleleInfo', {
+            locus: this.data.resource.locus,
+            allele_id: id
+        });
+
+        if (!url) {
+            return $('<span>').text(id);
+        }
+
+        return $('<a>', {
+            href: url,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            title: 'View allele ' + id + ' information'
+        }).text(id);
+    };
+
+    Landscape.prototype.createProfileLink = function(schemeId, id) {
+        const url = this.getNomenclatureLink('profileInfo', {
+            scheme_id: schemeId,
+            profile_id: id
+        });
+
+        if (!url) {
+            return $('<span>').text(id);
+        }
+
+        return $('<a>', {
+            href: url,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            title: 'View profile ' + id + ' information'
+        }).text(id);
+    };
 
     function percentage(value) {
         return value === null || value === undefined
@@ -2987,6 +3380,30 @@ var BIGSdbLocusExplorer = (function() {
                 );
             }
         });
+		$(document)
+		.off('click.locusProteinGroup', '#protein_groups .le_load_protein')
+		.on('click.locusProteinGroup', '#protein_groups .le_load_protein',
+			function() {
+				const landscape = $('.locus_variation_landscape')
+					.filter(function() {
+						const instance = $.data(
+							this, 'variationLandscape'
+						);
+
+						return instance &&
+							instance.data.resource &&
+							instance.data.resource.operation === 'translate';
+					})
+					.first()
+					.data('variationLandscape');
+
+				if (landscape) {
+					landscape.loadProteinSequence(
+						$(this).attr('data-group-id')
+					);
+				}
+			}
+		);
     }
 
     return {

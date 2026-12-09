@@ -37,6 +37,7 @@ use Time::Local       qw(timegm);
 use Log::Log4perl     qw(get_logger);
 use Fcntl             qw(O_WRONLY O_CREAT O_EXCL);
 use List::Util        qw(any);
+use URI::Escape       qw(uri_escape_utf8);
 my $logger = get_logger('BIGSdb.Plugins');
 use Bio::SeqIO;
 use constant MAX_SEQUENCES                 => 5000;
@@ -332,6 +333,19 @@ sub _get_sequence_selection_ids {
 	return if !keys %ids;
 	return if keys %ids > MAX_SEQUENCE_SELECTION_IDS;
 	return \%ids;
+}
+
+sub _get_allele_info_link {
+	my ( $self, $locus, $allele_id ) = @_;
+	my $label = CGI::escapeHTML($allele_id);
+	return $label if $self->{'system'}->{'dbtype'} ne 'seqdef';
+	my $db            = uri_escape_utf8( $self->{'instance'} );
+	my $encoded_locus = uri_escape_utf8($locus);
+	my $encoded_id    = uri_escape_utf8($allele_id);
+	my $url =
+	  "$self->{'system'}->{'script_name'}?db=$db&page=alleleInfo" . "&locus=$encoded_locus&allele_id=$encoded_id";
+	$url = CGI::escapeHTML($url);
+	return qq(<a href="$url" target="_blank" rel="noopener noreferrer">$label</a>);
 }
 
 sub _get_selected_sequence_records {
@@ -1140,6 +1154,7 @@ sub _get_variation_landscape_data {
 	}
 	my $data = {
 		data_type => $options->{'data_type'},
+		dbtype    => $self->{'system'}->{'dbtype'},
 		sites     => $self->_get_landscape_site_data($sites),
 		resource  => $resource,
 		script    => $self->{'system'}->{'script_name'}
@@ -1315,9 +1330,26 @@ sub _print_sequence_explorer {
 	say q(<p class="sequence_status" role="status"></p>);
 	say q(<div class="sequence_alignment_view" tabindex="0" ) . q(aria-label="Scrollable sequence alignment"></div>);
 	say q(<div class="sequence_row_navigation"></div>);
+	$self->_print_sequence_protein_members;
 	say q(<p class="comment">Consensus is calculated from the complete alignment, )
 	  . q(not just the displayed sequences. All coordinates are alignment positions.</p>);
 	say q(</div></details>);
+	return;
+}
+
+sub _print_sequence_protein_members {
+	my ($self) = @_;
+	say q(<section class="sequence_protein_members" hidden>);
+	say q(<div class="le_action_bar">);
+	say q(<h4 class="sequence_protein_heading"></h4>);
+	say q(<button type="button" class="button le_button le_icon_button sequence_protein_close" )
+	  . q(aria-label="Close protein membership">)
+	  . q(<span class="fas fa-times" aria-hidden="true"></span></button>);
+	say q(</div>);
+	say q(<p class="sequence_protein_status" role="status"></p>);
+	say q(<div class="sequence_protein_ids"></div>);
+	say q(<div class="sequence_protein_navigation"></div>);
+	say q(</section>);
 	return;
 }
 
@@ -1739,13 +1771,13 @@ sub _print_completed_translation {
 	my $locus = $task->{'params'}->{'locus'};
 	$self->_print_translation_summary( $locus, $resources );
 	$self->_print_protein_variation( $locus, $resources, $job_id );
-	$self->_print_protein_groups($resources);
+	$self->_print_protein_groups( $resources, $locus );
 	$self->_print_translation_downloads($resources);
 	return 1;
 }
 
 sub _print_protein_groups {
-	my ( $self, $resources ) = @_;
+	my ( $self, $resources, $locus ) = @_;
 	my $groups = $resources->{'protein_groups'};
 	my $total  = $resources->{'summary'}->{'allele_count'};
 	return if !@$groups;
@@ -1780,10 +1812,18 @@ sub _print_protein_groups {
 		my @allele_ids = @{ $group->{'allele_ids'} };
 		my $truncated  = @allele_ids > 10;
 		splice @allele_ids, 10 if $truncated;
-		my $alleles = join ', ', @allele_ids;
+		my $alleles = join ', ', map { $self->_get_allele_info_link( $locus, $_ ) } @allele_ids;
 		$alleles .= ', ...' if $truncated;
-		$alleles = CGI::escapeHTML($alleles);
-		say qq(<tr class="td$td"><td>$group->{'id'}</td>)
+		my $group_id    = CGI::escapeHTML( $group->{'id'} );
+		my $group_label = $group_id;
+
+		if ($length) {
+			$group_label =
+				q(<button type="button" class="le_record_link le_load_protein" )
+			  . qq(data-group-id="$group_id" title="View protein in Sequence Explorer">)
+			  . qq($group_id</button>);
+		}
+		say qq(<tr class="td$td"><td>$group_label</td>)
 		  . qq(<td>$weight</td><td>$percentage</td><td>$length</td>)
 		  . qq(<td>$alleles</td></tr>);
 		$td = $td == 1 ? 2 : 1;
@@ -2575,13 +2615,7 @@ sub _get_site_profiles {
 sub _get_site_profile_counts {
 	my ( $self, $locus, $allele_ids ) = @_;
 	my $datastore = $self->{'datastore'};
-	my $schemes   = $datastore->run_query(
-		'SELECT DISTINCT id,name FROM schemes JOIN scheme_members ON '
-		  . 'scheme_id=schemes.id WHERE locus=? AND scheme_id IN '
-		  . '(SELECT scheme_id FROM scheme_fields WHERE primary_key) ORDER BY name,id',
-		$locus,
-		{ fetch => 'all_arrayref', slice => {} }
-	);
+	my $schemes   = $self->_get_site_profile_schemes($locus);
 	return [] if !@$schemes;
 	my $temp_table =
 		@$allele_ids
@@ -2602,18 +2636,40 @@ sub _get_site_profile_counts {
 
 sub _get_scheme_site_counts {
 	my ( $self, $locus, $scheme_id, $temp_table ) = @_;
-	my $datastore = $self->{'datastore'};
-	my $total     = $datastore->run_query("SELECT COUNT(*) FROM mv_scheme_$scheme_id");
-	my $matching  = 0;
+	my $datastore  = $self->{'datastore'};
+	my $visibility = $self->_get_profile_visibility_clause($scheme_id);
+	my $total      = $datastore->run_query( "SELECT COUNT(*) FROM mv_scheme_$scheme_id WHERE TRUE$visibility->{'sql'}",
+		$visibility->{'params'} );
+	my $matching = 0;
 	if ( defined $temp_table ) {
 		my $locus_name = $datastore->get_scheme_warehouse_locus_name( $scheme_id, $locus );
-		my $qry = "SELECT COUNT(*) FROM mv_scheme_$scheme_id " . "WHERE $locus_name IN (SELECT value FROM $temp_table)";
-		$matching = $datastore->run_query($qry);
+		my $qry =
+			"SELECT COUNT(*) FROM mv_scheme_$scheme_id "
+		  . "WHERE $locus_name IN (SELECT value FROM $temp_table)"
+		  . $visibility->{'sql'};
+		$matching = $datastore->run_query( $qry, $visibility->{'params'} );
 	}
 	return {
 		matching   => 0 + $matching,
 		total      => 0 + $total,
 		proportion => $total ? $matching / $total : undef
+	};
+}
+
+sub _get_profile_visibility_clause {
+	my ( $self, $scheme_id ) = @_;
+	my $date_restriction = $self->{'datastore'}->get_date_restriction;
+	return {
+		sql    => q(),
+		params => []
+	  }
+	  if !$date_restriction
+	  || $self->{'username'};
+	my $scheme_info = $self->{'datastore'}->get_scheme_info( $scheme_id, { get_pk => 1 } );
+	my $primary_key = $scheme_info->{'primary_key'};
+	return {
+		sql    => " AND $primary_key IN (SELECT profile_id FROM profiles " . 'WHERE scheme_id=? AND date_entered<=?)',
+		params => [ $scheme_id, $date_restriction ]
 	};
 }
 
@@ -2738,8 +2794,8 @@ sub _site_explorer {
 		my $pc = BIGSdb::Utils::decimal_place( ( ( $site{$base} / $seq_count ) * 100 ), 2 );
 		say qq(<tr class="td$td"><td>$base</td><td>$site{$base});
 		if ( $site{$base} < 6 ) {
-			local $" = ", $cleaned-";
-			say qq(<br />($cleaned-@sortedalleles));
+			my $links = join ', ', map { $self->_get_allele_info_link( $locus, $_ ) } @sortedalleles;
+			say qq(<br />($links));
 		}
 		say qq(</td><td>$pc</td>);
 		my $temp_table = $self->{'datastore'}->create_temp_list_table_from_array( 'text', \@allelelist );
@@ -2763,6 +2819,87 @@ sub _site_explorer {
 	}
 	say q(</table></div>);
 	return;
+}
+
+sub _get_site_profile_schemes {
+	my ( $self, $locus ) = @_;
+	return [] if $self->{'system'}->{'dbtype'} ne 'seqdef';
+	my $datastore = $self->{'datastore'};
+	my $set_id    = $self->get_set_id;
+	my $schemes   = $datastore->run_query(
+		'SELECT DISTINCT id,name FROM schemes JOIN scheme_members ON '
+		  . 'scheme_id=schemes.id WHERE locus=? AND scheme_id IN '
+		  . '(SELECT scheme_id FROM scheme_fields WHERE primary_key) ORDER BY name,id',
+		$locus,
+		{ fetch => 'all_arrayref', slice => {} }
+	);
+	my @available;
+	foreach my $scheme (@$schemes) {
+		my $scheme_id = $scheme->{'id'};
+		next if $set_id && !$datastore->is_scheme_in_set( $scheme_id, $set_id );
+		my $info = $datastore->get_scheme_info(
+			$scheme_id,
+			{
+				set_id => $set_id,
+				get_pk => 1
+			}
+		);
+		next if !$info || !$info->{'primary_key'};
+		push @available,
+		  {
+			id          => $scheme_id,
+			name        => $info->{'name'},
+			primary_key => $info->{'primary_key'}
+		  };
+	}
+	return \@available;
+}
+
+sub _get_site_profile_members {
+	my ( $self, $resource ) = @_;
+	my $site = $self->_get_inspection_site($resource);
+	return if !$site;
+	my $scheme = $self->_get_inspection_profile_scheme($resource);
+	return if !$scheme;
+	my $pagination = $self->_get_inspection_pagination( DEFAULT_INSPECTION_LIMIT, MAX_INSPECTION_LIMIT );
+	return if !$pagination;
+	my $allele_ids = $self->_get_site_allele_ids( $resource, $site );
+	my $response   = {
+		status      => 'ok',
+		scheme_id   => $scheme->{'id'},
+		name        => $scheme->{'name'},
+		primary_key => $scheme->{'primary_key'},
+		position    => $site->{'position'},
+		residue     => $site->{'residue'},
+		total       => 0,
+		profile_ids => [],
+		%$pagination
+	};
+	return $response if !@$allele_ids;
+	my $datastore  = $self->{'datastore'};
+	my $temp_table = $datastore->create_temp_list_table_from_array( 'text', $allele_ids );
+	my $members    = $self->_get_matching_profile_page( $resource->{'locus'}, $scheme, $temp_table, $pagination );
+	return { %$response, %$members };
+}
+
+sub _get_matching_profile_page {
+	my ( $self, $locus, $scheme, $temp_table, $pagination ) = @_;
+	my $datastore   = $self->{'datastore'};
+	my $scheme_id   = $scheme->{'id'};
+	my $primary_key = $scheme->{'primary_key'};
+	my $visibility  = $self->_get_profile_visibility_clause($scheme_id);
+	my $locus_name  = $datastore->get_scheme_warehouse_locus_name( $scheme_id, $locus );
+	my $where       = "WHERE $locus_name IN (SELECT value FROM $temp_table)" . $visibility->{'sql'};
+	my $total = $datastore->run_query( "SELECT COUNT(*) FROM mv_scheme_$scheme_id $where", $visibility->{'params'} );
+	my $ids   = $datastore->run_query(
+		"SELECT $primary_key FROM mv_scheme_$scheme_id $where " . "ORDER BY $primary_key LIMIT ? OFFSET ?",
+		[ @{ $visibility->{'params'} }, $pagination->{'limit'}, $pagination->{'offset'} ],
+		{ fetch => 'col_arrayref' }
+	);
+	return {
+		total       => 0 + $total,
+		profile_ids => [ map { "$_" } @$ids ]
+	};
 }
 
 sub _get_selected_alleles {
@@ -3095,7 +3232,8 @@ sub _get_job_alignment_resource {
 
 sub _is_inspection_function {
 	my ( $self, $function ) = @_;
-	return scalar grep { $_ eq $function } qw(siteMembers proteinMembers sequenceWindow siteProfiles);
+	return
+	  scalar grep { $_ eq $function } qw(siteMembers proteinMembers sequenceWindow siteProfiles siteProfileMembers);
 }
 
 sub _sequence_inspection {
@@ -3111,10 +3249,11 @@ sub _sequence_inspection {
 		return;
 	}
 	my %handlers = (
-		siteMembers    => sub { $self->_get_site_members($resource) },
-		proteinMembers => sub { $self->_get_protein_members($resource) },
-		sequenceWindow => sub { $self->_get_sequence_window($resource) },
-		siteProfiles   => sub { $self->_get_site_profiles($resource) },
+		siteMembers        => sub { $self->_get_site_members($resource) },
+		proteinMembers     => sub { $self->_get_protein_members($resource) },
+		sequenceWindow     => sub { $self->_get_sequence_window($resource) },
+		siteProfiles       => sub { $self->_get_site_profiles($resource) },
+		siteProfileMembers => sub { $self->_get_site_profile_members($resource) },
 	);
 	my $handler  = $handlers{$function};
 	my $response = $handler ? $handler->() : undef;
@@ -3173,6 +3312,17 @@ sub _paginate_inspection_records {
 	my $end = $offset + $limit - 1;
 	$end = $total - 1 if $end >= $total;
 	return [ @$records[ $offset .. $end ] ];
+}
+
+sub _get_inspection_profile_scheme {
+	my ( $self, $resource ) = @_;
+	my $scheme_id = $self->{'cgi'}->param('scheme_id');
+	return if !defined $scheme_id;
+	return if !BIGSdb::Utils::is_int($scheme_id);
+	return if $scheme_id < 1;
+	my $schemes = $self->_get_site_profile_schemes( $resource->{'locus'} );
+	my ($scheme) = grep { $_->{'id'} == $scheme_id } @$schemes;
+	return $scheme;
 }
 
 sub _get_inspection_site {

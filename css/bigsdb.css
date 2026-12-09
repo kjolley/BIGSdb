@@ -4272,7 +4272,66 @@ button.le_button.small_submit:disabled:hover {
 	overflow-wrap: anywhere;
 	font-family: monospace;
 }
+/* Locus Explorer nomenclature record links */
 
+button.le_record_link {
+	display: inline;
+	padding: 0;
+	margin: 0;
+	border: 0;
+	background: transparent;
+	color: var(--brand-primary);
+	font: inherit;
+	text-align: inherit;
+	text-decoration: underline;
+	cursor: pointer;
+}
+
+button.le_record_link:hover {
+	color: var(--brand-secondary);
+}
+
+button.le_record_link:focus-visible,
+a.variation_allele_id:focus-visible,
+a.sequence_record_id:focus-visible {
+	outline: 2px solid var(--brand-primary);
+	outline-offset: 2px;
+}
+
+a.variation_allele_id {
+	text-decoration: none;
+}
+
+a.variation_allele_id:hover {
+	background: var(--bg-panel-alt);
+	border-color: var(--brand-primary);
+	text-decoration: underline;
+}
+
+.sequence_identifier a.sequence_record_id,
+.sequence_identifier button.sequence_record_id {
+	font-weight: 600;
+}
+
+.sequence_protein_members,
+.variation_profile_members {
+	margin-top: 1em;
+	padding-top: 0.8em;
+	border-top: 1px solid var(--button-small-border);
+}
+
+.sequence_protein_members[hidden],
+.variation_profile_members[hidden] {
+	display: none;
+}
+
+.sequence_protein_members .le_action_bar {
+	margin: 0 0 0.5em;
+}
+
+.sequence_protein_heading {
+	margin: 0;
+}
 
 @media (max-width: 600px) {
 

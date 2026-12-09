@@ -518,6 +518,7 @@ subtest 'Weighted protein landscape data' => sub {
 subtest 'Single dataset landscape compatibility' => sub {
 	my $plugin = make_plugin();
 	$plugin->{'system'}->{'script_name'} = '/cgi-bin/bigsdb.pl';
+	$plugin->{'system'}->{'dbtype'}      = 'seqdef';
 	my $sites = get_site_stats( [ { sequence => 'ACGT' }, { sequence => 'AGGT' } ] );
 	my $data  = $plugin->_get_variation_landscape_data(
 		'test_locus',
@@ -530,6 +531,7 @@ subtest 'Single dataset landscape compatibility' => sub {
 	ok( !exists $data->{'unique_sites'}, 'No additional weighting dataset' );
 	ok( !exists $data->{'summaries'},    'No weighted summary' );
 	is( $data->{'resource'}->{'job_id'}, 'BIGSdb_12345', 'Site Explorer resource preserved' );
+	is( $data->{'dbtype'},               'seqdef',       'Database type available for nomenclature links' );
 };
 subtest 'Weighted protein variation downloads' => sub {
 	my $plugin = make_plugin();
@@ -946,5 +948,17 @@ subtest 'Explicit sequence selection pagination' => sub {
 	is( $result->{'total_records'},       3, 'Three matching records' );
 	is( scalar @{ $result->{'records'} }, 1, 'One displayed record' );
 	is_deeply( $result->{'missing_ids'}, ['999'], 'Off-page alleles not reported as missing' );
+};
+subtest 'Allele information links' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'system'}->{'dbtype'}      = 'seqdef';
+	$plugin->{'system'}->{'script_name'} = '/cgi-bin/bigsdb.pl';
+	my $link = $plugin->_get_allele_info_link( 'test_locus', 'A&B' );
+	like( $link, qr/page=alleleInfo/, 'Allele information page' );
+	like( $link, qr/allele_id=A%26B/, 'Identifier URL encoded' );
+	like( $link, qr/>A&amp;B</,       'Identifier HTML escaped' );
+	like( $link, qr/target="_blank"/, 'Opens in new tab' );
+	$plugin->{'system'}->{'dbtype'} = 'isolates';
+	is( $plugin->_get_allele_info_link( 'test_locus', 'A&B' ), 'A&amp;B', 'No nomenclature link in isolate database' );
 };
 done_testing;
