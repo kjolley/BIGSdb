@@ -3780,25 +3780,15 @@ button.plugin:hover {
 	opacity: 0.65;
 }
 
-.le_action_bar .button {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 0.5em;
-	min-height: var(--le-control-height);
-	padding: 0.4em 1em;
-	margin: 0;
-	font: inherit;
-}
-
 /* Analysis navigation */
 
 .locus_explorer_navigation {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: stretch;
-	gap: 0.25em;
+	gap: 0.5em;
 	padding-top: 0.5em;
+	max-width: 60em;
 	border-top: 1px solid rgba(128, 128, 128, 0.25);
 }
 
@@ -3810,11 +3800,10 @@ button.locus_explorer_tab {
 	flex: 1 1 9em;
 	padding: 0.85em 1em;
 	margin: 0;
-	border: 0;
-	border-bottom: 3px solid transparent;
-	border-radius: 3px 3px 0 0;
-	background: transparent;
-	color: var(--text);
+	border: 1px solid var(--button-small-border);
+	border-radius: 4px;
+	background: var(--button-small-bg);
+	color: var(--button-small-text);
 	font: inherit;
 	white-space: nowrap;
 	cursor: pointer;
@@ -3822,12 +3811,20 @@ button.locus_explorer_tab {
 
 button.locus_explorer_tab:hover {
 	background: var(--button-small-bg-hover);
+	color: var(--text);
+	border-color: var(--button-small-border-hover);
 }
 
 button.locus_explorer_tab.locus_explorer_active {
-	background: var(--button-small-bg);
-	border-bottom-color: currentColor;
+	background: var(--button-bg);
+	color: var(--button-text);
+	border-color: var(--button-bg);
 	font-weight: 600;
+}
+
+button.locus_explorer_tab.locus_explorer_active:hover {
+	background: var(--button-bg-hover);
+	border-color: var(--button-bg-hover);
 }
 
 button.locus_explorer_tab .fas {
@@ -3839,6 +3836,87 @@ button.locus_explorer_tab:focus-visible,
 .le_form_field textarea:focus-visible {
 	outline: 2px solid currentColor;
 	outline-offset: 2px;
+}
+
+
+/* Locus Explorer analytical controls */
+
+button.le_button {
+	box-sizing: border-box;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.5em;
+	min-height: 2.4em;
+	padding: 0.35em 0.8em;
+	margin: 0;
+	border-radius: 4px;
+	font: inherit;
+	line-height: 1.2;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+button.le_button.small_submit {
+	font-weight: 600;
+}
+
+button.le_button .fas {
+	font-size: 0.9em;
+	flex-shrink: 0;
+}
+
+button.le_icon_button {
+	width: 2.4em;
+	min-width: 2.4em;
+	padding: 0.35em;
+}
+
+button.le_compact_button {
+	min-height: 2em;
+	padding: 0.25em 0.65em;
+	font-size: 0.9em;
+}
+
+button.le_button:focus-visible {
+	outline: 2px solid var(--brand-primary);
+	outline-offset: 2px;
+}
+
+button.le_button:disabled {
+	opacity: 0.45;
+	cursor: default;
+	box-shadow: none;
+}
+
+button.le_button.button:disabled:hover,
+button.le_button.smallbutton:disabled:hover {
+	background: var(--button-small-bg);
+	color: var(--button-small-text);
+	border-color: var(--button-small-border);
+}
+
+button.le_button.small_submit:disabled:hover {
+	background: var(--button-bg);
+	color: var(--button-text);
+}
+
+.le_pagination_count {
+	font-size: 0.9em;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.le_updating {
+	opacity: 0.65;
+	transition: opacity 150ms ease;
+	cursor: progress;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.le_updating {
+		transition: none;
+	}
 }
 
 @media (max-width: 600px) {
@@ -3958,18 +4036,21 @@ button.locus_explorer_tab:focus-visible,
 	font-variant-numeric: tabular-nums;
 }
 
-.locus_variation_controls {
+.locus_variation_controls,
+.sequence_navigation {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 0.8em 1.2em;
+	gap: 0.7em 1em;
 	margin: 1em 0;
 }
 
-.locus_variation_controls label {
+.locus_variation_controls label,
+.sequence_navigation label {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.5em;
+	font-size: 0.95em;
 }
 
 .locus_variation_controls button {
@@ -4376,20 +4457,6 @@ button.variation_protein_group:hover {
 	padding: 0.5em 0;
 }
 
-.sequence_navigation {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 0.6em 1em;
-	margin: 1em 0;
-}
-
-.sequence_navigation label {
-	display: inline-flex;
-	align-items: center;
-	gap: 0.5em;
-}
-
 .sequence_position {
 	width: 6em;
 }
@@ -4426,7 +4493,8 @@ button.variation_protein_group:hover {
 	position: sticky;
 	top: 0;
 	z-index: 3;
-	background: var(--sequence-background, #fff);
+	background: var(--bg-panel-alt);
+	color: var(--text);
 }
 
 .sequence_alignment_table .sequence_identifier {
@@ -4442,12 +4510,14 @@ button.variation_protein_group:hover {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	color: inherit;
-	background: var(--sequence-background, #fff);
+	background: var(--bg-panel);
+	color: var(--text);
 	border-right: 1px solid rgba(128, 128, 128, 0.25);
 }
 
 .sequence_alignment_table thead .sequence_identifier {
 	z-index: 4;
+	background: var(--bg-panel-alt);
 }
 
 .sequence_alignment_table .sequence_record_id {
@@ -4551,6 +4621,45 @@ button.variation_protein_group:hover {
 	font-weight: 600;
 	padding: 0.4em 0;
 }
+
+
+.locus_variation_controls select,
+.locus_variation_controls input[type="number"],
+.sequence_navigation input[type="number"],
+.variation_region_controls input[type="number"] {
+	box-sizing: border-box;
+	height: 2.4em;
+	margin: 0;
+	padding: 0.3em 0.5em;
+	border: 1px solid var(--selects-border);
+	border-radius: 3px;
+	background: var(--bg-page);
+	color: var(--text);
+	font: inherit;
+}
+
+.locus_variation_controls select {
+	max-width: 100%;
+}
+
+.locus_variation_controls input[type="checkbox"] {
+	margin: 0;
+}
+
+.locus_variation_controls input:focus-visible,
+.locus_variation_controls select:focus-visible,
+.sequence_navigation input:focus-visible,
+.variation_region_controls input:focus-visible {
+	outline: 2px solid var(--brand-primary);
+	outline-offset: 2px;
+}
+
+.variation_position,
+.sequence_position {
+	width: 6em;
+	font-variant-numeric: tabular-nums;
+}
+
 
 .dropzone {
 	border: dashed 3px #666;

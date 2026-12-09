@@ -1412,7 +1412,7 @@ sub _print_region_finder {
 	say q(<div class="variation_region_overview"></div>);
 	say q(<p class="variation_region_status" role="status"></p>);
 	say q(<div class="variation_region_results scrollable"></div>);
-	say q(<p><button type="button" class="variation_region_download">)
+	say q(<p><button type="button" class="button le_button variation_region_download">)
 	  . q(<span class="fas fa-download" aria-hidden="true"></span> )
 	  . q(Download region statistics</button></p>);
 	say q(</section>);
@@ -1436,12 +1436,12 @@ sub _print_residue_map_controls {
 	say q(<section class="locus_residue_map_section">);
 	say q(<h3>Residue variation map</h3>);
 	say q(<div class="locus_variation_controls">);
-	say q(<button type="button" class="variation_previous" )
+	say q(<button type="button" class="button le_button le_icon_button variation_previous" )
 	  . q(aria-label="Previous alignment region">)
 	  . q(<span class="fas fa-chevron-left" aria-hidden="true"></span></button>);
 	say q(<label>Alignment position )
 	  . qq(<input type="number" class="variation_position" min="1" max="$length" value="1"></label>);
-	say q(<button type="button" class="variation_next" )
+	say q(<button type="button" class="button le_button le_icon_button variation_next" )
 	  . q(aria-label="Next alignment region">)
 	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></button>);
 	say q(<label>Window <select class="variation_map_width">);
@@ -1481,11 +1481,15 @@ sub _print_site_membership_panel {
 	say q(<div class="variation_inspection_navigation"></div>);
 	say q(<div class="variation_protein_members" hidden></div>);
 	say q(<div class="locus_variation_controls">);
-	say q(<button type="button" class="variation_inspection_copy" disabled>)
-	  . q(<span class="fas fa-copy" aria-hidden="true"></span> Copy displayed IDs</button>);
-	say q(<button type="button" class="variation_inspection_profiles" disabled>)
+	say q(<button type="button" class="button le_button variation_inspection_copy" disabled>)
+	  . q(<span class="fas fa-copy" aria-hidden="true"></span> )
+	  . q(Copy displayed IDs</button>);
+	say q(<button type="button" class="button le_button variation_inspection_profiles" disabled>)
+	  . q(<span class="fas fa-chart-bar" aria-hidden="true"></span> )
 	  . q(Calculate scheme profiles</button>);
-	say q(<button type="button" class="variation_inspection_sequences" disabled>) . q(View matching sequences</button>);
+	say q(<button type="button" class="button le_button variation_inspection_sequences" disabled>)
+	  . q(<span class="fas fa-align-left" aria-hidden="true"></span> )
+	  . q(View matching sequences</button>);
 	say q(</div>);
 	say q(<p class="variation_copy_status" role="status"></p>);
 	say q(<div class="variation_profile_results"></div>);
@@ -2211,11 +2215,11 @@ sub _print_selection_actions {
 	say q(<div class="le_action_bar">);
 	say q(<div class="le_selection_count">);
 	say q(<span class="fas fa-list-check" aria-hidden="true"></span> );
-	say qq(<span><strong>$selected_count</strong> of ) . qq($total_count defined alleles selected.</span>);
+	say qq(<span><strong>$selected_count</strong> of $total_count defined alleles selected.</span>);
 	say q(</div>);
 	say q(<button type="submit" name="apply_selection" value="1" )
-	  . q(id="locus_explorer_apply" class="button">)
-	  . q(<span class="fas fa-check" aria-hidden="true" style="display:none"></span> )
+	  . q(id="locus_explorer_apply" class="small_submit le_button" style="display:none">)
+	  . q(<span class="fas fa-check" aria-hidden="true"></span> )
 	  . q(Apply selection</button>);
 	say q(</div>);
 	return;
