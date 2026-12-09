@@ -871,4 +871,80 @@ subtest 'Filtered protein sequence navigation' => sub {
 		'Protein filter retained when navigating alignment'
 	);
 };
+subtest 'Explicit allele sequence selection' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( selection_mode => 'alleles' );
+	$q->param( sequence_ids   => "1\n10\n1\n999" );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'total_records'}, 2, 'Two matching alleles' );
+	is_deeply(
+		$result->{'records'},
+		[ { id => '10', sequence => 'ACGT' }, { id => '1', sequence => 'AGGT' } ],
+		'Selected records returned in alignment order'
+	);
+	is_deeply( $result->{'missing_ids'}, ['999'], 'Missing allele identifier reported' );
+};
+subtest 'Protein selection by nucleotide allele' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( selection_mode => 'alleles' );
+	$q->param( sequence_ids   => "1\n2\n10\n999" );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'total_records'}, 1, 'Multiple alleles encoding one protein deduplicated' );
+	is_deeply(
+		$result->{'records'},
+		[
+			{
+				id           => 'protein_1',
+				sequence     => 'MKA',
+				allele_count => 3
+			}
+		],
+		'Correct protein group returned'
+	);
+	is_deeply( $result->{'missing_ids'}, ['999'], 'Missing nucleotide allele reported' );
+};
+subtest 'Explicit protein group selection' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( selection_mode => 'proteins' );
+	$q->param( sequence_ids   => 'protein_2 protein_999' );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'total_records'},        1,           'One matching protein' );
+	is( $result->{'records'}->[0]->{'id'}, 'protein_2', 'Correct protein group' );
+	is_deeply( $result->{'missing_ids'}, ['protein_999'], 'Unknown protein group reported' );
+};
+subtest 'Invalid explicit sequence selection' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( selection_mode => 'proteins' );
+	$q->param( sequence_ids   => 'protein_1' );
+	ok( !$plugin->_get_sequence_window($resource), 'Protein group selection rejected for nucleotide alignment' );
+	$q->param( selection_mode => 'alleles' );
+	$q->param( sequence_ids   => q() );
+	ok( !$plugin->_get_sequence_window($resource), 'Empty identifier list rejected' );
+	$q->param( sequence_ids => join q( ), 1 .. 1001 );
+	ok( !$plugin->_get_sequence_window($resource), 'Excessive identifier count rejected' );
+	$q->param( sequence_ids => '1' );
+	$q->param( pos          => 1 );
+	$q->param( residue      => 'A' );
+	ok( !$plugin->_get_sequence_window($resource), 'Combined explicit and residue filters rejected' );
+};
+subtest 'Explicit sequence selection pagination' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( selection_mode => 'alleles' );
+	$q->param( sequence_ids   => '1 2 10 999' );
+	$q->param( limit          => 1 );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'total_records'},       3, 'Three matching records' );
+	is( scalar @{ $result->{'records'} }, 1, 'One displayed record' );
+	is_deeply( $result->{'missing_ids'}, ['999'], 'Off-page alleles not reported as missing' );
+};
 done_testing;

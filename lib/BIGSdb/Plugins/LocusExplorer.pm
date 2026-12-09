@@ -36,17 +36,20 @@ use JSON              qw(encode_json decode_json);
 use Time::Local       qw(timegm);
 use Log::Log4perl     qw(get_logger);
 use Fcntl             qw(O_WRONLY O_CREAT O_EXCL);
+use List::Util        qw(any);
 my $logger = get_logger('BIGSdb.Plugins');
 use Bio::SeqIO;
-use constant MAX_SEQUENCES              => 5000;
-use constant MAX_DISPLAY_PROTEIN_GROUPS => 100;
-use constant DEFAULT_INSPECTION_LIMIT   => 50;
-use constant MAX_INSPECTION_LIMIT       => 200;
-use constant DEFAULT_SEQUENCE_ROWS      => 25;
-use constant MAX_SEQUENCE_ROWS          => 100;
-use constant DEFAULT_SEQUENCE_WIDTH     => 50;
-use constant MAX_SEQUENCE_WIDTH         => 200;
-use constant STYLESHEET                 => 'https://pubmlst.org/css/bigsdb.min.css';
+use constant MAX_SEQUENCES                 => 5000;
+use constant MAX_DISPLAY_PROTEIN_GROUPS    => 100;
+use constant DEFAULT_INSPECTION_LIMIT      => 50;
+use constant MAX_INSPECTION_LIMIT          => 200;
+use constant MAX_SEQUENCE_SELECTION_IDS    => 1000;
+use constant MAX_SEQUENCE_SELECTION_LENGTH => 65_536;
+use constant DEFAULT_SEQUENCE_ROWS         => 25;
+use constant MAX_SEQUENCE_ROWS             => 100;
+use constant DEFAULT_SEQUENCE_WIDTH        => 50;
+use constant MAX_SEQUENCE_WIDTH            => 200;
+use constant STYLESHEET                    => 'https://pubmlst.org/css/bigsdb.min.css';
 
 sub get_attributes {
 	my ($self) = @_;
@@ -315,6 +318,34 @@ $(function () {
 });
 END
 	return $buffer;
+}
+
+sub _get_sequence_selection_ids {
+	my ( $self, $list ) = @_;
+	return if !defined $list;
+	return if length $list > MAX_SEQUENCE_SELECTION_LENGTH;
+	my %ids;
+	foreach my $id ( split /\s+/x, $list ) {
+		next if $id eq q();
+		$ids{$id} = 1;
+	}
+	return if !keys %ids;
+	return if keys %ids > MAX_SEQUENCE_SELECTION_IDS;
+	return \%ids;
+}
+
+sub _get_selected_sequence_records {
+	my ( $self, $resource, $mode, $ids ) = @_;
+	my @matching;
+	foreach my $record ( @{ $resource->{'records'} } ) {
+		if ( $mode eq 'alleles' && $resource->{'operation'} eq 'translate' ) {
+			my $match = any { $ids->{$_} } @{ $record->{'allele_ids'} };
+			push @matching, $record if $match;
+		} else {
+			push @matching, $record if $ids->{ $record->{'id'} };
+		}
+	}
+	return \@matching;
 }
 
 sub _get_overview_records {
@@ -1043,15 +1074,15 @@ sub _print_variation_results {
 	if ( keys %freqs ) {
 		my ( $buffer, undef ) = $self->get_freq_table( \%freqs, $locus_info );
 		if ($buffer) {
-	say q(<details class="locus_variation_details le_details">);
-	say q(<summary>);
-	say q(<span class="fas fa-table" aria-hidden="true"></span>);
-	say q(<span>Detailed residue frequency table</span>);
-	say q(</summary>);
-	say q(<div class="le_details_content scrollable">);
-	say $buffer;
-	say q(</div></details>);
-}
+			say q(<details class="locus_variation_details le_details">);
+			say q(<summary>);
+			say q(<span class="fas fa-table" aria-hidden="true"></span>);
+			say q(<span>Detailed residue frequency table</span>);
+			say q(</summary>);
+			say q(<div class="le_details_content scrollable">);
+			say $buffer;
+			say q(</div></details>);
+		}
 	}
 	$self->_print_variation_downloads( $records, $sites, $data_type );
 	return;
@@ -1248,16 +1279,18 @@ sub _print_variation_landscape {
 
 sub _print_sequence_explorer {
 	my ( $self, $length ) = @_;
-say q(<details class="variation_sequence_explorer le_details" hidden>);
-say q(<summary>);
-say q(<span class="fas fa-align-left" aria-hidden="true"></span>);
-say q(<span>Sequence Explorer</span>);
-say q(</summary>);
-say q(<div class="le_details_content">);
+	say q(<details class="variation_sequence_explorer le_details" hidden>);
+	say q(<summary>);
+	say q(<span class="fas fa-align-left" aria-hidden="true"></span>);
+	say q(<span>Sequence Explorer</span>);
+	say q(</summary>);
+	say q(<div class="le_details_content">);
 	say q(<div class="locus_variation_controls">);
 	say q(<label>Sequences <select class="sequence_filter">);
 	say q(<option value="all">All sequences</option>);
 	say q(<option value="site" disabled>Selected residue group</option>);
+	say q(<option value="alleles">Selected allele identifiers</option>);
+	say q(<option value="proteins" hidden>Selected protein groups</option>);
 	say q(</select></label>);
 	say q(<label>Window <select class="sequence_width">);
 
@@ -1272,6 +1305,7 @@ say q(<div class="le_details_content">);
 		say qq(<option value="$rows"$selected>$rows</option>);
 	}
 	say q(</select></label></div>);
+	$self->_print_sequence_selection;
 	say q(<div class="locus_variation_controls">);
 	say q(<label><input type="checkbox" class="sequence_differences"> ) . q(Differences only</label>);
 	say q(<label><input type="checkbox" class="sequence_colours" checked> ) . q(Residue colours</label>);
@@ -1284,6 +1318,23 @@ say q(<div class="le_details_content">);
 	say q(<p class="comment">Consensus is calculated from the complete alignment, )
 	  . q(not just the displayed sequences. All coordinates are alignment positions.</p>);
 	say q(</div></details>);
+	return;
+}
+
+sub _print_sequence_selection {
+	my ($self) = @_;
+	say q(<div class="sequence_custom_selection" hidden>);
+	say q(<label class="sequence_selection_label">);
+	say q(<span>Sequence identifiers</span>);
+	say q(<textarea class="sequence_selection_ids" rows="3" ) . q(aria-label="Sequence identifiers"></textarea>);
+	say q(</label>);
+	say q(<div class="sequence_selection_actions">);
+	say q(<span class="comment">Separate identifiers with whitespace.</span>);
+	say q(<button type="button" class="small_submit le_button sequence_load_ids">);
+	say q(<span class="fas fa-check" aria-hidden="true"></span> Load sequences);
+	say q(</button></div>);
+	say q(<p class="sequence_selection_status" role="status"></p>);
+	say q(</div>);
 	return;
 }
 
@@ -1356,11 +1407,11 @@ sub _get_variation_fasta_files {
 sub _print_region_finder {
 	my ( $self, $length, $data_type ) = @_;
 	say q(<details class="variation_region_finder le_details">);
-say q(<summary>);
-say q(<span class="fas fa-chart-line" aria-hidden="true"></span>);
-say q(<span>Region finder</span>);
-say q(</summary>);
-say q(<div class="le_details_content">);
+	say q(<summary>);
+	say q(<span class="fas fa-chart-line" aria-hidden="true"></span>);
+	say q(<span>Region finder</span>);
+	say q(</summary>);
+	say q(<div class="le_details_content">);
 	say q(<div class="locus_variation_controls">);
 	say q(<label>Region type <select class="variation_region_type">);
 	say q(<option value="conserved">Conserved regions</option>);
@@ -1687,8 +1738,8 @@ sub _print_completed_translation {
 	return if !$resources;
 	my $locus = $task->{'params'}->{'locus'};
 	$self->_print_translation_summary( $locus, $resources );
-	$self->_print_protein_groups($resources);
 	$self->_print_protein_variation( $locus, $resources, $job_id );
+	$self->_print_protein_groups($resources);
 	$self->_print_translation_downloads($resources);
 	return 1;
 }
@@ -1698,8 +1749,14 @@ sub _print_protein_groups {
 	my $groups = $resources->{'protein_groups'};
 	my $total  = $resources->{'summary'}->{'allele_count'};
 	return if !@$groups;
+	my $group_count = @$groups;
 	say q(<div class="box" id="protein_groups">);
-	say q(<h3>Protein groups</h3>);
+	say q(<details class="le_details">);
+	say q(<summary>);
+	say q(<span class="fas fa-list" aria-hidden="true"></span>);
+	say qq(<span>Protein groups ($group_count)</span>);
+	say q(</summary>);
+	say q(<div class="le_details_content">);
 	say q(<p>Identical translated sequences are grouped together. )
 	  . q(Group identifiers are specific to this analysis.</p>);
 	my $display_count = @$groups;
@@ -1731,7 +1788,7 @@ sub _print_protein_groups {
 		  . qq(<td>$alleles</td></tr>);
 		$td = $td == 1 ? 2 : 1;
 	}
-	say q(</tbody></table></div></div>);
+	say q(</tbody></table></div></div></details></div>);
 	return;
 }
 
@@ -3162,6 +3219,17 @@ sub _get_inspection_window_records {
 	my $q       = $self->{'cgi'};
 	my $pos     = $q->param('pos');
 	my $residue = $q->param('residue');
+	my $mode    = $q->param('selection_mode');
+	my $list    = $q->param('sequence_ids');
+	if ( defined $mode || defined $list ) {
+		return if defined $pos || defined $residue;
+		return if !defined $mode;
+		return if $mode ne 'alleles'  && $mode ne 'proteins';
+		return if $mode eq 'proteins' && $resource->{'operation'} ne 'translate';
+		my $ids = $self->_get_sequence_selection_ids($list);
+		return if !$ids;
+		return $self->_get_selected_sequence_records( $resource, $mode, $ids );
+	}
 	if ( !defined $pos && !defined $residue ) {
 		return $resource->{'records'};
 	}
@@ -3192,7 +3260,7 @@ sub _get_sequence_window {
 		}
 		push @fragments, $fragment;
 	}
-	return {
+	my $response = {
 		status        => 'ok',
 		operation     => $resource->{'operation'},
 		data_type     => $resource->{'data_type'},
@@ -3201,6 +3269,13 @@ sub _get_sequence_window {
 		%$pagination,
 		records => \@fragments
 	};
+	my $mode = $self->{'cgi'}->param('selection_mode');
+	if ( defined $mode ) {
+		my $ids = $self->_get_sequence_selection_ids( scalar $self->{'cgi'}->param('sequence_ids') );
+		$response->{'missing_ids'} =
+		  $self->_get_missing_sequence_ids( $records, $mode, $resource->{'operation'}, $ids );
+	}
+	return $response;
 }
 
 sub _get_records_at_site {
@@ -3286,5 +3361,18 @@ sub _get_protein_members {
 		%$pagination,
 		allele_ids => $self->_paginate_inspection_records( \@ids, $pagination )
 	};
+}
+
+sub _get_missing_sequence_ids {
+	my ( $self, $records, $mode, $operation, $ids ) = @_;
+	my %missing = %$ids;
+	foreach my $record (@$records) {
+		if ( $mode eq 'alleles' && $operation eq 'translate' ) {
+			delete $missing{$_} foreach @{ $record->{'allele_ids'} };
+		} else {
+			delete $missing{ $record->{'id'} };
+		}
+	}
+	return [ sort keys %missing ];
 }
 1;

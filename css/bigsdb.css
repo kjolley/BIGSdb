@@ -4209,6 +4209,70 @@ button.le_button.small_submit:disabled:hover {
 }
 
 
+/* Explicit Sequence Explorer selection */
+
+.sequence_custom_selection {
+	box-sizing: border-box;
+	max-width: 40em;
+	margin: 1em 0;
+	padding: 0.8em;
+	background: var(--bg-panel-alt);
+	border: 1px solid var(--button-small-border);
+	border-radius: 4px;
+}
+
+.sequence_custom_selection[hidden] {
+	display: none;
+}
+
+.sequence_selection_label {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5em;
+}
+
+.sequence_selection_label>span {
+	font-weight: 600;
+}
+
+.sequence_selection_ids {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 5em;
+	padding: 0.5em;
+	resize: vertical;
+	font-family: monospace;
+	color: var(--text);
+	background: var(--bg-page);
+	border: 1px solid var(--selects-border);
+	border-radius: 3px;
+}
+
+.sequence_selection_actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.6em;
+	margin-top: 0.6em;
+}
+
+.sequence_selection_status {
+	font-size: 0.9em;
+}
+
+.sequence_selection_status:empty {
+	display: none;
+}
+
+.sequence_missing_ids {
+	display: block;
+	max-height: 8em;
+	overflow: auto;
+	overflow-wrap: anywhere;
+	font-family: monospace;
+}
+
 
 @media (max-width: 600px) {
 
@@ -4424,7 +4488,7 @@ button.variation_protein_group:hover {
 	border-radius: 5px;
 }
 
-.le_details > summary {
+.le_details>summary {
 	display: flex;
 	align-items: center;
 	gap: 0.7em;
@@ -4438,22 +4502,22 @@ button.variation_protein_group:hover {
 	cursor: pointer;
 }
 
-.le_details > summary::-webkit-details-marker {
+.le_details>summary::-webkit-details-marker {
 	display: none;
 }
 
-.le_details > summary::marker {
+.le_details>summary::marker {
 	content: "";
 }
 
-.le_details > summary > .fas {
+.le_details>summary>.fas {
 	width: 1.2em;
 	text-align: center;
 	opacity: 0.75;
 	flex-shrink: 0;
 }
 
-.le_details > summary::after {
+.le_details>summary::after {
 	content: "";
 	width: 0.45em;
 	height: 0.45em;
@@ -4466,20 +4530,20 @@ button.variation_protein_group:hover {
 	opacity: 0.7;
 }
 
-.le_details[open] > summary {
+.le_details[open]>summary {
 	border-bottom: 1px solid var(--button-small-border);
 	border-radius: 4px 4px 0 0;
 }
 
-.le_details[open] > summary::after {
+.le_details[open]>summary::after {
 	transform: rotate(225deg);
 }
 
-.le_details > summary:hover {
+.le_details>summary:hover {
 	background: var(--button-small-bg-hover);
 }
 
-.le_details > summary:focus-visible {
+.le_details>summary:focus-visible {
 	outline: 2px solid var(--brand-primary);
 	outline-offset: -2px;
 }
@@ -4490,11 +4554,11 @@ button.variation_protein_group:hover {
 	padding: 1em;
 }
 
-.le_details_content > :first-child {
+.le_details_content> :first-child {
 	margin-top: 0;
 }
 
-.le_details_content > :last-child {
+.le_details_content> :last-child {
 	margin-bottom: 0;
 }
 

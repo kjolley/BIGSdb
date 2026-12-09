@@ -304,6 +304,8 @@ var BIGSdbLocusExplorer = (function() {
         this.sequenceResultKey = null;
         this.sequenceOffset = 0;
         this.sequenceFilter = null;
+        this.sequenceSelectionMode = 'all';
+        this.sequenceCustomIds = [];
         this.bindControls();
         this.initialiseSequenceExplorer();
         this.bindInspectionControls();
@@ -336,7 +338,9 @@ var BIGSdbLocusExplorer = (function() {
 
         return $.ajax({
             url: this.data.script,
-            method: 'GET',
+            method: parameters.sequence_ids !== undefined
+                ? 'POST'
+                : 'GET',
             dataType: 'json',
             cache: false,
             data: data
@@ -1132,6 +1136,7 @@ var BIGSdbLocusExplorer = (function() {
         };
     };
 
+
     Landscape.prototype.updateSequenceFilterControl = function() {
         const $filter = this.$root.find('.sequence_filter');
 
@@ -1139,7 +1144,9 @@ var BIGSdbLocusExplorer = (function() {
             return;
         }
 
+        const mode = this.sequenceSelectionMode;
         const active = this.sequenceFilter || this.inspection;
+        const custom = mode === 'alleles' || mode === 'proteins';
 
         const $option = $filter.find('option[value="site"]');
 
@@ -1152,13 +1159,21 @@ var BIGSdbLocusExplorer = (function() {
                 : 'Selected residue group'
         );
 
-        $filter.val(this.sequenceFilter ? 'site' : 'all');
+        $filter.val(mode);
+
+        this.$root.find('.sequence_custom_selection')
+            .prop('hidden', !custom);
+
+        this.$root.find('.sequence_selection_label > span')
+            .text(mode === 'proteins'
+                ? 'Protein group identifiers'
+                : 'Allele identifiers');
 
         const $description = this.$root.find(
             '.sequence_filter_description'
         );
 
-        if (this.sequenceFilter) {
+        if (mode === 'site' && this.sequenceFilter) {
             $description.text(
                 'Showing sequences containing ' +
                 this.sequenceFilter.residue +
@@ -1166,10 +1181,17 @@ var BIGSdbLocusExplorer = (function() {
                 this.sequenceFilter.position +
                 '. This filter remains fixed during navigation.'
             ).prop('hidden', false);
+        } else if (custom && this.sequenceCustomIds.length) {
+            $description.text(
+                'Showing records matching ' +
+                this.sequenceCustomIds.length.toLocaleString() +
+                ' selected identifiers in the current alignment.'
+            ).prop('hidden', false);
         } else {
             $description.empty().prop('hidden', true);
         }
     };
+
 
     Landscape.prototype.renderLegend = function() {
         const self = this;
@@ -1606,7 +1628,8 @@ var BIGSdbLocusExplorer = (function() {
         };
 
         this.inspection = state;
-        if (this.sequenceFilter &&
+        if (this.sequenceSelectionMode === 'site' &&
+            this.sequenceFilter &&
             (this.sequenceFilter.position !== state.position ||
                 this.sequenceFilter.residue !== state.residue)) {
 
@@ -1764,6 +1787,8 @@ var BIGSdbLocusExplorer = (function() {
             position: this.inspection.position,
             residue: this.inspection.residue
         };
+        this.sequenceSelectionMode = 'site';
+        this.sequenceCustomIds = [];
 
         this.sequenceOffset = 0;
 
@@ -1821,15 +1846,15 @@ var BIGSdbLocusExplorer = (function() {
         $container.append($grid);
 
         this.displayedIds = ids.slice();
-		const $copy = this.$root.find(
-			'.variation_inspection_copy'
-		);
+        const $copy = this.$root.find(
+            '.variation_inspection_copy'
+        );
 
-		$copy.attr(
-			'title',
-			'Copy ' + ids.length.toLocaleString() +
-			' displayed allele identifiers'
-		);
+        $copy.attr(
+            'title',
+            'Copy ' + ids.length.toLocaleString() +
+            ' displayed allele identifiers'
+        );
 
         this.$root.find('.variation_inspection_copy')
             .prop('disabled', !ids.length);
@@ -1867,9 +1892,20 @@ var BIGSdbLocusExplorer = (function() {
             limit: limit
         };
 
-        if (this.sequenceFilter) {
+        const mode = this.sequenceSelectionMode;
+
+        if (mode === 'site' && this.sequenceFilter) {
             parameters.pos = this.sequenceFilter.position;
             parameters.residue = this.sequenceFilter.residue;
+        }
+
+        if (mode === 'alleles' || mode === 'proteins') {
+            if (!this.sequenceCustomIds.length) {
+                return;
+            }
+
+            parameters.selection_mode = mode;
+            parameters.sequence_ids = this.sequenceCustomIds.join('\n');
         }
 
         this.loadSequenceWindow(parameters);
@@ -2033,6 +2069,33 @@ var BIGSdbLocusExplorer = (function() {
                 self.updateSequenceExplorer();
             }
         );
+
+        const $selectionStatus = this.$root.find(
+            '.sequence_selection_status'
+        );
+
+        if (Array.isArray(result.missing_ids)) {
+            const missing = result.missing_ids;
+
+            $selectionStatus.empty();
+
+            if (missing.length) {
+                $('<p>').text(
+                    missing.length.toLocaleString() +
+                    ' requested identifier(s) are not represented ' +
+                    'in the current alignment.'
+                ).appendTo($selectionStatus);
+
+                $('<span>', {
+                    class: 'sequence_missing_ids'
+                }).text(missing.join(', ')).appendTo($selectionStatus);
+            } else {
+                $selectionStatus.text(
+                    'All requested identifiers are represented.'
+                );
+            }
+        }
+
     };
 
     Landscape.prototype.renderSequenceAlignment = function(result) {
@@ -2760,6 +2823,12 @@ var BIGSdbLocusExplorer = (function() {
         }
 
         $viewer.prop('hidden', false);
+        const translated =
+            this.data.resource.operation === 'translate';
+
+        $viewer.find('.sequence_filter option[value="proteins"]')
+            .prop('hidden', !translated)
+            .prop('disabled', !translated);
 
         $viewer.on('toggle', function() {
             if (this.open) {
@@ -2799,19 +2868,94 @@ var BIGSdbLocusExplorer = (function() {
             }
         });
 
-        $viewer.find('.sequence_filter').on('change', function() {
-            self.sequenceFilter = this.value === 'site' &&
-                self.inspection
-                ? {
-                    position: self.inspection.position,
-                    residue: self.inspection.residue
-                }
-                : null;
+		
+		$viewer.find('.sequence_filter').on('change', function() {
+			self.setSequenceSelectionMode(this.value);
+		});
 
-            self.sequenceOffset = 0;
-            self.updateSequenceFilterControl();
-            self.updateSequenceExplorer();
-        });
+		$viewer.find('.sequence_load_ids').on('click', function() {
+			self.loadSelectedSequenceIds();
+		});
+
+    };
+
+    Landscape.prototype.setSequenceSelectionMode = function(mode) {
+        this.sequenceSelectionMode = mode;
+        this.sequenceOffset = 0;
+
+        if (mode === 'site' && this.inspection) {
+            this.sequenceFilter = {
+                position: this.inspection.position,
+                residue: this.inspection.residue
+            };
+        } else {
+            this.sequenceFilter = null;
+        }
+
+        this.sequenceCustomIds = [];
+
+        this.$root.find('.sequence_selection_ids').val('');
+        this.$root.find('.sequence_selection_status').empty();
+
+        this.updateSequenceFilterControl();
+
+        if (mode === 'alleles' || mode === 'proteins') {
+            this.cancelSequenceRequest();
+
+            this.showSequenceError(
+                'Enter identifiers and select Load sequences.'
+            );
+
+            return;
+        }
+
+        this.updateSequenceExplorer();
+    };
+
+    Landscape.prototype.loadSelectedSequenceIds = function() {
+        const mode = this.sequenceSelectionMode;
+
+        if (mode !== 'alleles' && mode !== 'proteins') {
+            return;
+        }
+
+        const text = this.$root.find(
+            '.sequence_selection_ids'
+        ).val();
+
+        const ids = Array.from(new Set(
+            text.trim().split(/\s+/).filter(Boolean)
+        ));
+
+        const $status = this.$root.find(
+            '.sequence_selection_status'
+        );
+
+        if (!ids.length) {
+            $status.text('Enter at least one identifier.');
+            return;
+        }
+
+        if (ids.length > 1000) {
+            $status.text('Select no more than 1,000 identifiers.');
+            return;
+        }
+
+        if (new TextEncoder().encode(ids.join('\n')).length > 65536) {
+            $status.text('The identifier list is too long.');
+            return;
+        }
+
+        this.sequenceCustomIds = ids;
+        this.sequenceOffset = 0;
+
+        $status.text(
+            ids.length.toLocaleString() +
+            ' distinct identifier(s) requested.'
+        );
+
+        this.updateSequenceFilterControl();
+        this.updateSequenceExplorer();
     };
 
 
