@@ -37,7 +37,6 @@ use Time::Local       qw(timegm);
 use Log::Log4perl     qw(get_logger);
 use Fcntl             qw(O_WRONLY O_CREAT O_EXCL);
 use List::Util        qw(any);
-use URI::Escape       qw(uri_escape_utf8);
 my $logger = get_logger('BIGSdb.Plugins');
 use Bio::SeqIO;
 use constant MAX_SEQUENCES                 => 5000;
@@ -338,10 +337,10 @@ sub _get_sequence_selection_ids {
 sub _get_allele_info_link {
 	my ( $self, $locus, $allele_id ) = @_;
 	my $label = CGI::escapeHTML($allele_id);
-	return $label if $self->{'system'}->{'dbtype'} ne 'seqdef';
-	my $db            = uri_escape_utf8( $self->{'instance'} );
-	my $encoded_locus = uri_escape_utf8($locus);
-	my $encoded_id    = uri_escape_utf8($allele_id);
+	return $label if $self->{'system'}->{'dbtype'} ne 'sequences';
+	my $db            = CGI::escape( $self->{'instance'} );
+	my $encoded_locus = CGI::escape($locus);
+	my $encoded_id    = CGI::escape($allele_id);
 	my $url =
 	  "$self->{'system'}->{'script_name'}?db=$db&page=alleleInfo" . "&locus=$encoded_locus&allele_id=$encoded_id";
 	$url = CGI::escapeHTML($url);
@@ -2823,7 +2822,7 @@ sub _site_explorer {
 
 sub _get_site_profile_schemes {
 	my ( $self, $locus ) = @_;
-	return [] if $self->{'system'}->{'dbtype'} ne 'seqdef';
+	return [] if $self->{'system'}->{'dbtype'} ne 'sequences';
 	my $datastore = $self->{'datastore'};
 	my $set_id    = $self->get_set_id;
 	my $schemes   = $datastore->run_query(

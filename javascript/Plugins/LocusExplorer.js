@@ -322,7 +322,7 @@ var BIGSdbLocusExplorer = (function() {
 		const self = this;
 		const state = this.inspection;
 
-		if (!state || this.data.dbtype !== 'seqdef') {
+		if (!state || this.data.dbtype !== 'sequences') {
 			return;
 		}
 
@@ -2814,7 +2814,7 @@ var BIGSdbLocusExplorer = (function() {
 
 			const $matching = $('<td>').appendTo($row);
 
-			if (profile.matching && self.data.dbtype === 'seqdef') {
+			if (profile.matching && self.data.dbtype === 'sequences') {
 				$('<button>', {
 					type: 'button',
 					class: 'le_record_link',
@@ -3298,7 +3298,7 @@ var BIGSdbLocusExplorer = (function() {
     };
 
     Landscape.prototype.getNomenclatureLink = function(page, parameters) {
-        if (this.data.dbtype !== 'seqdef') {
+        if (this.data.dbtype !== 'sequences') {
             return null;
         }
 
