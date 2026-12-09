@@ -2114,9 +2114,9 @@ var BIGSdbLocusExplorer = (function() {
                     : '\u00b7'
             );
 
-            $button.on('click', function() {
-                this.selectSequencePosition(position);
-            });
+			$button.on('click', function() {
+				self.selectSequencePosition(position);
+			});
 
             $cell.append($button);
 
@@ -2201,9 +2201,9 @@ var BIGSdbLocusExplorer = (function() {
             $cell.addClass('sequence_coloured');
         }
 
-        $cell.on('click', function() {
-            this.selectSequencePosition(position);
-        });
+		$cell.on('click', function() {
+			self.selectSequencePosition(position);
+		});
 
         return $cell;
     };
