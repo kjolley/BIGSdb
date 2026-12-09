@@ -104,7 +104,6 @@ sub get_initiation_values {
 		allowExpand        => 1
 	};
 }
-
 sub requires_guid { return 1 }
 
 sub get_plugin_javascript {
@@ -115,16 +114,26 @@ $(function () {
 
 	if ($form.length) {
 		$('#locus').select2({
-			width: 'resolve',
+			width: '100%',
 			dropdownAutoWidth: true
 		});
+		var initialSelection = $('#selection').val();
+		var initialAlleles = $('#allele_paste_list').val();
 
 		function update_selection() {
-			var custom = $('#selection').val() === 'custom';
+			var selection = $('#selection').val();
+			var custom = selection === 'custom';
+		
+			var changed = selection !== initialSelection ||
+				(custom && $('#allele_paste_list').val() !== initialAlleles);
+		
 			$('#custom_allele_selection').toggle(custom);
+			$('#locus_explorer_apply').toggle(changed);
 		}
-
+		
 		$('#selection').on('change', update_selection);
+		$('#allele_paste_list').on('input', update_selection);
+		
 		update_selection();
 
 		$('#locus').on('change', function () {
@@ -553,17 +562,22 @@ sub _print_analysis_navigation {
 		codon     => 'Codon usage',
 		translate => 'Translation'
 	};
+	my $icons = {
+		overview  => 'fa-chart-pie',
+		snp       => 'fa-chart-line',
+		codon     => 'fa-chart-bar',
+		translate => 'fa-dna'
+	};
 	say q(<nav aria-label="Locus Explorer analyses">);
 	say q(<div class="locus_explorer_navigation">);
 	foreach my $analysis ( @{ $context->{'analyses'} } ) {
 		my $current = $analysis eq $context->{'analysis'};
-		my $class =
-		  $current
-		  ? 'button locus_explorer_active'
-		  : 'button';
-		my $aria = $current ? ' aria-current="page"' : q();
+		my $class   = $current ? 'locus_explorer_tab locus_explorer_active' : 'locus_explorer_tab';
+		my $aria    = $current ? ' aria-current="page"'                     : q();
 		say qq(<button type="submit" name="analysis" value="$analysis" )
-		  . qq(class="$class"$aria>$labels->{$analysis}</button> );
+		  . qq(class="$class"$aria>)
+		  . qq(<span class="fas $icons->{$analysis}" aria-hidden="true"></span>)
+		  . qq(<span>$labels->{$analysis}</span></button>);
 	}
 	say q(</div></nav>);
 	return;
@@ -2104,7 +2118,7 @@ sub _print_interface {
 	my $q         = $self->{'cgi'};
 	my $selection = $context->{'selection'};
 	my $locus     = $context->{'locus'};
-	say q(<div class="box" id="queryform">);
+	say q(<div class="box locus_explorer_selection" id="queryform">);
 	say $q->start_form( -id => 'locus_explorer_form' );
 	$q->param( function => 'snp' );
 	say $q->hidden($_) foreach qw(db page name function);
@@ -2123,18 +2137,31 @@ sub _print_interface {
 			-override => 1
 		);
 	}
-	say q(<div class="scrollable">);
-	say q(<p><span class="query_block">);
-	say q(<label for="locus" class="label">Locus:</label>);
+	$self->_print_selection_fields($context);
+	$self->_print_custom_selection($selection);
+	$self->_print_selection_actions($context);
+	$self->_print_analysis_navigation($context);
+	say $q->end_form;
+	say q(</div>);
+	return;
+}
+
+sub _print_selection_fields {
+	my ( $self, $context ) = @_;
+	my $q         = $self->{'cgi'};
+	my $selection = $context->{'selection'};
+	say q(<div class="le_form_grid">);
+	say q(<div class="le_form_field">);
+	say q(<label for="locus">Locus</label>);
 	say $q->popup_menu(
 		-name   => 'locus',
 		-id     => 'locus',
 		-values => $context->{'display_loci'},
-		-labels => $context->{'cleaned'},
-		-style  => 'min-width:16em'
+		-labels => $context->{'cleaned'}
 	);
-	say q(</span> <span class="query_block">);
-	say q(<label for="selection" class="label">Allele selection:</label>);
+	say q(</div>);
+	say q(<div class="le_form_field">);
+	say q(<label for="selection">Allele selection</label>);
 	my @modes = ('all');
 	push @modes, 'query' if $selection->{'query_file'};
 	push @modes, 'custom';
@@ -2151,9 +2178,19 @@ sub _print_interface {
 		-default  => $selection->{'mode'},
 		-override => 1
 	);
-	say q(</span></p>);
-	say q(<div id="custom_allele_selection">);
-	say q(<p><label for="allele_paste_list">Allele identifiers</label><br />);
+	say q(</div></div>);
+	return;
+}
+
+sub _print_custom_selection {
+	my ( $self, $selection ) = @_;
+	my $q = $self->{'cgi'};
+	my $style =
+	  $selection->{'mode'} eq 'custom'
+	  ? q()
+	  : q( style="display:none");
+	say qq(<div id="custom_allele_selection" class="le_form_field"$style>);
+	say q(<label for="allele_paste_list">Allele identifiers</label>);
 	say $q->textarea(
 		-name     => 'allele_paste_list',
 		-id       => 'allele_paste_list',
@@ -2162,16 +2199,24 @@ sub _print_interface {
 		-rows     => 4,
 		-columns  => 40
 	);
-	say q(<br /><span class="comment">Separate identifiers with whitespace.</span></p>);
+	say q(<span class="comment">Separate identifiers with whitespace.</span>);
 	say q(</div>);
-	say q(<p><button type="submit" name="apply_selection" value="1" )
-	  . q(id="locus_explorer_apply" class="button">Apply selection</button></p>);
+	return;
+}
+
+sub _print_selection_actions {
+	my ( $self, $context ) = @_;
 	my $total_count    = scalar @{ $context->{'available'} };
-	my $selected_count = scalar @{ $selection->{'allele_ids'} };
-	say qq(<p><strong>$selected_count</strong> of $total_count defined alleles selected.</p>);
+	my $selected_count = scalar @{ $context->{'selection'}->{'allele_ids'} };
+	say q(<div class="le_action_bar">);
+	say q(<div class="le_selection_count">);
+	say q(<span class="fas fa-list-check" aria-hidden="true"></span> );
+	say qq(<span><strong>$selected_count</strong> of ) . qq($total_count defined alleles selected.</span>);
 	say q(</div>);
-	$self->_print_analysis_navigation($context);
-	say $q->end_form;
+	say q(<button type="submit" name="apply_selection" value="1" )
+	  . q(id="locus_explorer_apply" class="button">)
+	  . q(<span class="fas fa-check" aria-hidden="true" style="display:none"></span> )
+	  . q(Apply selection</button>);
 	say q(</div>);
 	return;
 }

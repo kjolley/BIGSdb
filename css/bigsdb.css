@@ -3655,20 +3655,206 @@ button.plugin:hover {
 }
 
 
+/* Locus Explorer selection panel */
+
+.locus_explorer_selection {
+	--le-control-height: 2.5em;
+	--le-selection-width: 40em;
+}
+
+.locus_explorer_selection .le_form_grid,
+.locus_explorer_selection #custom_allele_selection,
+.locus_explorer_selection .le_action_bar {
+	width: 100%;
+	max-width: var(--le-selection-width);
+	box-sizing: border-box;
+}
+
+.locus_explorer_selection form {
+	margin: 0;
+}
+
+.locus_explorer_selection .le_action_bar {
+	min-height: var(--le-control-height);
+}
+
+.le_form_grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 1em 1.5em;
+}
+
+.le_form_field {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45em;
+	min-width: 0;
+}
+
+.le_form_field>label {
+	font-weight: 600;
+	font-size: 0.9em;
+}
+
+.le_form_field>select,
+.le_form_field>textarea {
+	box-sizing: border-box;
+	width: 100%;
+	margin: 0;
+	font: inherit;
+	color: var(--text);
+	background: var(--bg-page);
+	border: 1px solid var(--selects-border);
+	border-radius: 3px;
+}
+
+.le_form_field>select {
+	height: var(--le-control-height);
+	padding: 0 0.6em;
+}
+
+.le_form_field>textarea {
+	padding: 0.6em;
+	resize: vertical;
+	min-height: 6em;
+}
+
+/* Match Select2 to the native selection control. */
+
+.le_form_field .select2-container {
+	width: 100% !important;
+	min-width: 0;
+}
+
+.le_form_field .select2-selection--single {
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	height: var(--le-control-height);
+	border: 1px solid var(--selects-border);
+	border-radius: 3px;
+	background: var(--bg-page);
+}
+
+.le_form_field .select2-selection__rendered {
+	flex: 1;
+	min-width: 0;
+	padding: 0 2em 0 0.6em !important;
+	line-height: normal !important;
+}
+
+.le_form_field .select2-selection__arrow {
+	height: 100% !important;
+}
+
+.le_form_field .select2-selection__rendered {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.locus_explorer_selection #custom_allele_selection {
+	margin-top: 1.2em;
+	max-width: 60em;
+}
+
+/* Applied selection and primary action. */
+
+.le_action_bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.8em 1.5em;
+	margin: 1.2em 0;
+}
+
+.le_selection_count {
+	display: flex;
+	align-items: center;
+	gap: 0.6em;
+	font-variant-numeric: tabular-nums;
+}
+
+.le_selection_count>.fas {
+	opacity: 0.65;
+}
+
+.le_action_bar .button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.5em;
+	min-height: var(--le-control-height);
+	padding: 0.4em 1em;
+	margin: 0;
+	font: inherit;
+}
+
+/* Analysis navigation */
+
 .locus_explorer_navigation {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 0.4em;
-	margin-top: 1em;
-	padding-top: 0.8em;
-	border-top: 1px solid currentColor;
+	align-items: stretch;
+	gap: 0.25em;
+	padding-top: 0.5em;
+	border-top: 1px solid rgba(128, 128, 128, 0.25);
 }
 
-.locus_explorer_navigation .locus_explorer_active {
-	font-weight: bold;
-	text-decoration: underline;
-	text-underline-offset: 0.25em;
+button.locus_explorer_tab {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.6em;
+	flex: 1 1 9em;
+	padding: 0.85em 1em;
+	margin: 0;
+	border: 0;
+	border-bottom: 3px solid transparent;
+	border-radius: 3px 3px 0 0;
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+	white-space: nowrap;
+	cursor: pointer;
 }
+
+button.locus_explorer_tab:hover {
+	background: var(--button-small-bg-hover);
+}
+
+button.locus_explorer_tab.locus_explorer_active {
+	background: var(--button-small-bg);
+	border-bottom-color: currentColor;
+	font-weight: 600;
+}
+
+button.locus_explorer_tab .fas {
+	opacity: 0.75;
+}
+
+button.locus_explorer_tab:focus-visible,
+.le_form_field select:focus-visible,
+.le_form_field textarea:focus-visible {
+	outline: 2px solid currentColor;
+	outline-offset: 2px;
+}
+
+@media (max-width: 600px) {
+	.le_form_grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.le_action_bar {
+		align-items: flex-start;
+	}
+
+	button.locus_explorer_tab {
+		flex-basis: 40%;
+	}
+}
+
 
 .locus_explorer_summary {
 	display: grid;
@@ -4359,7 +4545,7 @@ button.variation_protein_group:hover {
 	display: none;
 }
 
-.variation_site_inspection > summary {
+.variation_site_inspection>summary {
 	cursor: pointer;
 	font-size: 1.15em;
 	font-weight: 600;
