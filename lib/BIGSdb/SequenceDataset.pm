@@ -21,10 +21,7 @@ use strict;
 use warnings;
 use 5.010;
 use Exporter qw(import);
-our @EXPORT_OK = qw(
-  group_sequence_records
-  get_dataset_counts
-);
+our @EXPORT_OK = qw(group_sequence_records get_dataset_counts get_dataset_isolate_ids);
 
 sub group_sequence_records {
 	my ($records) = @_;
@@ -83,5 +80,17 @@ sub get_dataset_counts {
 		isolate_count        => scalar keys %isolates,
 		source_counts        => \%sources
 	};
+}
+
+sub get_dataset_isolate_ids {
+	my ($membership) = @_;
+	my %ids;
+	foreach my $members ( values %$membership ) {
+		foreach my $member (@$members) {
+			$ids{ $member->{'isolate_id'} } = 1
+			  if defined $member->{'isolate_id'};
+		}
+	}
+	return [ sort { $a <=> $b } keys %ids ];
 }
 1;

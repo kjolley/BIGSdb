@@ -3,10 +3,7 @@ use strict;
 use warnings;
 use 5.010;
 use Test::More;
-use BIGSdb::SequenceDataset qw(
-  group_sequence_records
-  get_dataset_counts
-);
+use BIGSdb::SequenceDataset qw(group_sequence_records get_dataset_counts get_dataset_isolate_ids);
 subtest 'Group identical sequences' => sub {
 	my $dataset = group_sequence_records(
 		[
@@ -119,6 +116,17 @@ subtest 'Empty dataset' => sub {
 			source_counts        => {}
 		},
 		'Empty dataset handled'
+	);
+};
+subtest 'Retrieve distinct represented isolates' => sub {
+	my $membership = {
+		sequence_1 => [ { isolate_id => 10 }, { isolate_id => 2 } ],
+		sequence_2 => [ { isolate_id => 10 }, { isolate_id => 3 } ]
+	};
+	is_deeply(
+		get_dataset_isolate_ids($membership),
+		[ 2, 3, 10 ],
+		'Isolate identifiers deduplicated and numerically sorted'
 	);
 };
 done_testing;

@@ -29,6 +29,8 @@ use BIGSdb::SequenceAnalysis qw(
   get_alignment_summary
   get_consensus_from_sites
 );
+use BIGSdb::IsolateSequenceDataset;
+use BIGSdb::SequenceDataset qw(get_dataset_isolate_ids);
 use BIGSdb::Utils;
 use BIGSdb::Constants qw(TEXT_FILE);
 use Digest::SHA       qw(sha256_hex);
@@ -383,7 +385,9 @@ sub _get_defined_allele_records {
 
 sub _get_sequence_records {
 	my ( $self, $context ) = @_;
-
+	if ( $context->{'dataset'} ) {
+		return $context->{'dataset'}->{'records'};
+	}
 	return $self->_get_defined_allele_records($context);
 }
 
@@ -658,7 +662,7 @@ sub _dispatch_analysis {
 
 sub _overview {
 	my ( $self, $context ) = @_;
-	my $records = $self->_get_sequence_records ($context);
+	my $records = $self->_get_sequence_records($context);
 	if ( !@$records ) {
 		$self->print_bad_status( { message => q(No sequences retrieved for analysis.) } );
 		return;
@@ -867,6 +871,10 @@ sub _start_alignment {
 		input_digest => $digest,
 		owner_type   => $owner->{'type'}
 	};
+	if ( $context->{'dataset'} ) {
+		$params->{'dataset_type'}    = 'isolate_sequences';
+		$params->{'dataset_version'} = 1;
+	}
 	$params->{'owner_digest'} = $owner->{'digest'}
 	  if $owner->{'type'} eq 'session';
 	if ( ( $options->{'operation'} // 'align' ) eq 'translate' ) {
@@ -886,7 +894,7 @@ sub _start_alignment {
 	};
 	my $count = scalar @$records;
 	return if $self->_reuse_alignment( $submission, $count );
-	$submission->{'data'} = { input => $records };
+	$submission->{'data'} = $self->_get_alignment_submission_data( $context, $records );
 	my $job_id = $self->{'jobManager'}->add_job($submission);
 
 	if ( !defined $job_id ) {
@@ -903,6 +911,17 @@ sub _start_alignment {
 	}
 	$self->_print_alignment_wait( $job_id, $count );
 	return;
+}
+
+sub _get_alignment_submission_data {
+	my ( $self, $context, $records ) = @_;
+	my $data = { input => $records };
+	if ( $context->{'dataset'} ) {
+		my $dataset = $context->{'dataset'};
+		$data->{'membership'}       = $dataset->{'membership'};
+		$data->{'dataset_metadata'} = $self->_get_dataset_metadata($dataset);
+	}
+	return $data;
 }
 
 sub _get_authorised_alignment_job {
@@ -947,6 +966,10 @@ sub _get_authorised_alignment_job {
 		}
 	}
 	return if !$allowed;
+	if ( ( $params->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
+		return if $self->{'system'}->{'dbtype'} ne 'isolates';
+		return if !$self->_is_isolate_alignment_accessible($job_id);
+	}
 	return {
 		job    => $job,
 		params => $params
@@ -1014,6 +1037,8 @@ sub _print_completed_alignment {
 	return $self->_print_completed_translation( $job_id, $task )
 	  if $operation eq 'translate';
 	return if $operation ne 'align';
+	return
+	  if ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences';
 	my $manager = $self->{'jobManager'};
 	my $records = $manager->get_job_data( $job_id, 'alignment' );
 	my $sites   = $manager->get_job_data( $job_id, 'site_stats' );
@@ -3112,7 +3137,10 @@ sub get_freq_table {
 
 sub _get_alignment_records {
 	my ( $self, $context ) = @_;
-	my $records = $self->_get_sequence_records ($context);
+	my $records = $self->_get_sequence_records($context);
+	if ( $context->{'dataset'} ) {
+		return [ map { +{%$_} } @$records ];
+	}
 	return [ map { +{ id => $_->{'id'}, sequence => $_->{'sequence'} } } @$records ];
 }
 
@@ -3131,6 +3159,12 @@ sub _get_alignment_digest {
 		$data->{'orf'}                 = $options->{'orf'}               // 1;
 		$data->{'translation_table'}   = $options->{'translation_table'} // 11;
 		$data->{'translation_version'} = 1;
+	}
+	if ( $context->{'dataset'} ) {
+		my $dataset = $context->{'dataset'};
+		$data->{'dataset_type'}     = 'isolate_sequences';
+		$data->{'dataset_metadata'} = $self->_get_dataset_metadata($dataset);
+		$data->{'membership'}       = $dataset->{'membership'};
 	}
 	my $json = JSON->new->canonical->utf8->encode($data);
 	return sha256_hex($json);
@@ -3237,7 +3271,7 @@ sub _get_job_alignment_resource {
 	my $records = $self->{'jobManager'}->get_job_data( $job_id, 'alignment' );
 	return if ref $records ne 'ARRAY';
 	return if !@$records;
-	return {
+	my $resource = {
 		locus     => $options->{'locus'},
 		operation => $operation,
 		data_type => $operation eq 'translate'
@@ -3245,6 +3279,12 @@ sub _get_job_alignment_resource {
 		: $task->{'params'}->{'data_type'},
 		records => $records
 	};
+
+	if ( ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
+		$resource->{'dataset_type'} = 'isolate_sequences';
+		$resource->{'job_id'}       = $job_id;
+	}
+	return $resource;
 }
 
 sub _is_inspection_function {
@@ -3262,6 +3302,15 @@ sub _sequence_inspection {
 			{
 				status  => 'unavailable',
 				message => 'The alignment is unavailable or has expired.'
+			}
+		);
+		return;
+	}
+	if ( ( $resource->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
+		say encode_json(
+			{
+				status  => 'unavailable',
+				message => 'Isolate sequence inspection is not yet available.'
 			}
 		);
 		return;
@@ -3580,5 +3629,45 @@ sub _get_missing_sequence_ids {
 		}
 	}
 	return [ sort keys %missing ];
+}
+
+sub _get_isolate_dataset {
+	my ( $self, $context ) = @_;
+	my $provider = BIGSdb::IsolateSequenceDataset->new(
+		{
+			datastore     => $self->{'datastore'},
+			contigManager => $self->{'contigManager'},
+			view          => $self->{'system'}->{'view'}
+		}
+	);
+	return $provider->get_dataset(
+		$context->{'locus'},
+		$context->{'selection'}->{'isolate_ids'},
+		$context->{'sequence_options'}
+	);
+}
+
+sub _get_dataset_metadata {
+	my ( $self, $dataset ) = @_;
+	return {
+		version                => 1,
+		dataset_type           => 'isolate_sequences',
+		locus                  => $dataset->{'locus'},
+		data_type              => $dataset->{'data_type'},
+		counts                 => $dataset->{'counts'},
+		options                => $dataset->{'options'},
+		selected_isolate_count => $dataset->{'selected_isolate_count'},
+		excluded_isolate_count => $dataset->{'excluded_isolate_count'}
+	};
+}
+
+sub _is_isolate_alignment_accessible {
+	my ( $self, $job_id ) = @_;
+	my $membership = $self->{'jobManager'}->get_job_data( $job_id, 'membership' );
+	return if ref $membership ne 'HASH';
+	my $ids = get_dataset_isolate_ids($membership);
+	return if !@$ids;
+	my ( undef, $invalid ) = $self->check_id_list($ids);
+	return @$invalid ? 0 : 1;
 }
 1;

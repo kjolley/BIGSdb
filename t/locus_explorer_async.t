@@ -1078,4 +1078,93 @@ subtest 'Empty complete allele membership' => sub {
 	is( $result->{'allele_count'}, 0,    'No matching alleles' );
 	is_deeply( $result->{'allele_ids'}, [], 'Empty identifier list' );
 };
+
+sub make_isolate_dataset {
+	return {
+		locus     => 'test_locus',
+		data_type => 'DNA',
+		records   => [
+			{
+				id       => 'sequence_1',
+				sequence => 'ATGAAA',
+				weight   => 2
+			}
+		],
+		membership => {
+			sequence_1 => [
+				{
+					id         => '1:allele:1',
+					isolate_id => 1,
+					allele_id  => '1',
+					source     => 'designation'
+				},
+				{
+					id         => '2:allele:1',
+					isolate_id => 2,
+					allele_id  => '1',
+					source     => 'designation'
+				}
+			]
+		},
+		counts => {
+			distinct_sequences   => 1,
+			sequence_occurrences => 2,
+			isolate_count        => 2,
+			source_counts        => { designation => 2 }
+		},
+		options => {
+			source              => 'designation',
+			exclude_incompletes => 1
+		},
+		selected_isolate_count => 2,
+		excluded_isolate_count => 0
+	};
+}
+subtest 'Isolate alignment submission data' => sub {
+	my $plugin  = make_plugin();
+	my $dataset = make_isolate_dataset();
+	my $data    = $plugin->_get_alignment_submission_data( { dataset => $dataset }, $dataset->{'records'} );
+	is_deeply( $data->{'input'},      $dataset->{'records'},    'Weighted sequence input retained' );
+	is_deeply( $data->{'membership'}, $dataset->{'membership'}, 'Provenance stored separately' );
+	is( $data->{'dataset_metadata'}->{'dataset_type'}, 'isolate_sequences', 'Dataset type recorded' );
+	ok( !exists $data->{'dataset_metadata'}->{'records'},    'Metadata does not duplicate sequence records' );
+	ok( !exists $data->{'dataset_metadata'}->{'membership'}, 'Metadata does not duplicate provenance' );
+};
+subtest 'Isolate provenance affects alignment fingerprint' => sub {
+	my $plugin  = make_plugin();
+	my $dataset = make_isolate_dataset();
+	my $context = {
+		locus      => 'test_locus',
+		locus_info => { data_type => 'DNA' },
+		dataset    => $dataset
+	};
+	my $digest = $plugin->_get_alignment_digest( $context, $dataset->{'records'} );
+	is( $plugin->_get_alignment_digest( $context, $dataset->{'records'} ),
+		$digest, 'Unchanged dataset has stable fingerprint' );
+	$dataset->{'membership'}->{'sequence_1'}->[0]->{'isolate_id'} = 27;
+	isnt( $plugin->_get_alignment_digest( $context, $dataset->{'records'} ),
+		$digest, 'Different isolate membership changes fingerprint' );
+};
+subtest 'Acquisition options affect alignment fingerprint' => sub {
+	my $plugin  = make_plugin();
+	my $dataset = make_isolate_dataset();
+	my $context = {
+		locus      => 'test_locus',
+		locus_info => { data_type => 'DNA' },
+		dataset    => $dataset
+	};
+	my $digest = $plugin->_get_alignment_digest( $context, $dataset->{'records'} );
+	$dataset->{'options'}->{'source'} = 'seqbin';
+	isnt( $plugin->_get_alignment_digest( $context, $dataset->{'records'} ),
+		$digest, 'Source preference affects fingerprint' );
+};
+subtest 'Ordinary allele alignment submission unchanged' => sub {
+	my $plugin  = make_plugin();
+	my $records = [ { id => '1', sequence => 'ATGAAA' } ];
+	is_deeply(
+		$plugin->_get_alignment_submission_data( {}, $records ),
+		{ input => $records },
+		'Existing allele submission structure retained'
+	);
+};
 done_testing;
