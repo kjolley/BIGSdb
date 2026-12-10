@@ -1,7 +1,7 @@
 #SequenceAlignment.pm - Internal multiple sequence alignment service
 #for BIGSdb
 #Written by Keith Jolley
-#Copyright (c) 2018-2026, University of Oxford
+#Copyright (c) 2026, University of Oxford
 #E-mail: keith.jolley@biology.ox.ac.uk
 #
 #This file is part of Bacterial Isolate Genome Sequence Database (BIGSdb).
@@ -105,22 +105,39 @@ sub _run_alignment_job {
 	$manager->update_job_status( $job_id, { stage => 'Aligning sequences' } );
 	my $aligned = align_sequences( $records, $self->_get_aligner_options($data_type) );
 	$manager->update_job_status( $job_id, { stage => 'Calculating site statistics' } );
-	my $sites = get_site_stats( $aligned, { data_type => $data_type } );
+	my $results = $self->_get_alignment_results( $aligned, $params );
 	$manager->update_job_status( $job_id, { stage => 'Saving results' } );
-	$manager->set_job_data_batch(
-		$job_id,
-		{
-			alignment  => $aligned,
-			site_stats => $sites,
-			metadata   => {
-				data_type        => $data_type,
-				record_count     => scalar @$aligned,
-				alignment_length => scalar @$sites,
-				input_digest     => $params->{'input_digest'}
-			}
-		}
-	);
+	$manager->set_job_data_batch( $job_id, $results );
 	return;
+}
+
+sub _is_isolate_dataset {
+	my ( $self, $params ) = @_;
+	return ( $params->{'dataset_type'} // q() ) eq 'isolate_sequences';
+}
+
+sub _get_alignment_results {
+	my ( $self, $aligned, $params ) = @_;
+	my $data_type = $params->{'data_type'} // 'DNA';
+	my $sites     = get_site_stats( $aligned, { data_type => $data_type } );
+	my $results   = {
+		alignment  => $aligned,
+		site_stats => $sites,
+		metadata   => {
+			data_type        => $data_type,
+			record_count     => scalar @$aligned,
+			alignment_length => scalar @$sites,
+			input_digest     => $params->{'input_digest'}
+		}
+	};
+	if ( $self->_is_isolate_dataset($params) ) {
+		my $unique_records = [ map { +{ %$_, weight => 1 } } @$aligned ];
+		$results->{'unique_site_stats'} = get_site_stats( $unique_records, { data_type => $data_type } );
+		$results->{'metadata'}->{'dataset_type'} = 'isolate_sequences';
+		$results->{'metadata'}->{'sequence_occurrence_count'} =
+		  $sites->[0]->{'sequence_count'};
+	}
+	return $results;
 }
 
 sub _run_translation_job {
@@ -173,7 +190,7 @@ sub _get_translation_results {
 	my $translation_stats =
 	  [ map { +{ id => $_->{'id'}, weight => $_->{'weight'}, %{ $_->{'translation_stats'} } } } @$translated ];
 	my $summary = $self->_get_translation_summary( $translated, $groups, $aligned );
-	return {
+	my $results = {
 		translation_stats => $translation_stats,
 		protein_groups    => $groups,
 		alignment         => $aligned,
@@ -190,6 +207,10 @@ sub _get_translation_results {
 			input_digest      => $params->{'input_digest'}
 		}
 	};
+	if ( $self->_is_isolate_dataset($params) ) {
+		$self->_add_isolate_translation_results( $results, $translated, $aligned );
+	}
+	return $results;
 }
 
 sub _get_translation_summary {
@@ -231,6 +252,33 @@ sub _get_translation_summary {
 	return $summary;
 }
 
+sub _get_sequence_weighted_protein_sites {
+	my ( $self, $aligned ) = @_;
+	my @records;
+	foreach my $group (@$aligned) {
+		push @records, { %$group, weight => scalar @{ $group->{'allele_ids'} } };
+	}
+	return get_site_stats( \@records, { data_type => 'peptide' } );
+}
+
+sub _add_isolate_translation_results {
+	my ( $self, $results, $translated, $aligned ) = @_;
+	$results->{'sequence_site_stats'} = $self->_get_sequence_weighted_protein_sites($aligned);
+	my $summary = $results->{'summary'};
+	my $translated_count =
+	  grep { length $_->{'sequence'} } @$translated;
+	$summary->{'distinct_sequence_count'}     = scalar @$translated;
+	$summary->{'translated_sequence_count'}   = $translated_count;
+	$summary->{'empty_sequence_count'}        = @$translated - $translated_count;
+	$summary->{'sequence_occurrence_count'}   = $summary->{'allele_count'};
+	$summary->{'translated_occurrence_count'} = $summary->{'translated_allele_count'};
+	$summary->{'empty_occurrence_count'}      = $summary->{'empty_translation_count'};
+	$results->{'metadata'}->{'dataset_type'}  = 'isolate_sequences';
+	$results->{'metadata'}->{'sequence_occurrence_count'} =
+	  $summary->{'sequence_occurrence_count'};
+	return;
+}
+
 sub _validate_input {
 	my ( $self, $records, $data_type ) = @_;
 	BIGSdb::Exception::Plugin->throw('Invalid sequence data type.')
@@ -247,6 +295,9 @@ sub _validate_input {
 		  if ref $record ne 'HASH'
 		  || !defined $record->{'sequence'}
 		  || !length $record->{'sequence'};
+		my $weight = $record->{'weight'} // 1;
+		BIGSdb::Exception::Plugin->throw('Invalid sequence occurrence weight.')
+		  if ref $weight || $weight !~ /\A[1-9][0-9]*\z/x;
 		$residue_count += length $record->{'sequence'};
 		BIGSdb::Exception::Plugin->throw('Total sequence length exceeds alignment limit.')
 		  if $residue_count > $max_residues;
