@@ -308,6 +308,7 @@ var BIGSdbLocusExplorer = (function() {
         this.sequenceCustomIds = [];
         this.sequenceProteinRequest = null;
         this.profileMembersRequest = null;
+        this.matchingAllelesRequest = null;
         this.bindControls();
         this.initialiseSequenceExplorer();
         this.bindInspectionControls();
@@ -1730,6 +1731,15 @@ var BIGSdbLocusExplorer = (function() {
             .on('click', function() {
                 self.showMatchingSequences();
             });
+        this.$root.find('.variation_copy_all')
+            .on('click', function() {
+                self.performSiteAlleleAction('copy');
+            });
+
+        this.$root.find('.variation_analyse_alleles')
+            .on('click', function() {
+                self.performSiteAlleleAction('analyse');
+            });
     };
 
     Landscape.prototype.inspectResidue = function(residue, offset) {
@@ -2556,6 +2566,223 @@ var BIGSdbLocusExplorer = (function() {
         }).appendTo($controls);
 
         $container.append($controls);
+        this.$root.find(
+            '.variation_copy_all, .variation_analyse_alleles'
+        ).prop('disabled', !result.allele_count);
+    };
+
+
+    Landscape.prototype.performSiteAlleleAction = function(action) {
+        const state = this.inspection;
+
+        if (!state) {
+            return;
+        }
+
+        this.performMatchingAlleleAction(
+            action,
+            {
+                pos: state.position,
+                residue: state.residue
+            },
+            this.$root.find('.variation_selection_status'),
+            this.$root.find(
+                '.variation_copy_all, .variation_analyse_alleles'
+            )
+        );
+    };
+
+    Landscape.prototype.performMatchingAlleleAction = function(
+        action, parameters, $status, $buttons
+    ) {
+        const self = this;
+
+        if (action !== 'copy' && action !== 'analyse') {
+            return;
+        }
+
+        if (this.matchingAllelesRequest) {
+            return;
+        }
+
+        $buttons.prop('disabled', true);
+        $status.text('Retrieving matching allele identifiers...');
+
+        const request = this.requestInspection(
+            'matchingAlleles', parameters
+        );
+
+        this.matchingAllelesRequest = request;
+
+        request.done(function(result) {
+            if (self.matchingAllelesRequest !== request) {
+                return;
+            }
+
+            if (result.status !== 'ok') {
+                $status.text(
+                    result.message ||
+                    'Allele membership is unavailable.'
+                );
+                return;
+            }
+
+            if (!result.allele_ids.length) {
+                $status.text('No matching allele definitions.');
+                return;
+            }
+
+            if (action === 'copy') {
+                self.copyMatchingAlleles(
+                    result.allele_ids, $status
+                );
+            } else {
+                self.applyMatchingAlleles(
+                    result, $status
+                );
+            }
+        });
+
+        request.fail(function(xhr, status) {
+            if (status !== 'abort' &&
+                self.matchingAllelesRequest === request) {
+                $status.text(
+                    'Unable to retrieve matching allele identifiers.'
+                );
+            }
+        });
+
+        request.always(function() {
+            if (self.matchingAllelesRequest === request) {
+                self.matchingAllelesRequest = null;
+                $buttons.prop('disabled', false);
+            }
+        });
+    };
+
+    Landscape.prototype.copyMatchingAlleles = function(ids, $status) {
+        const self = this;
+        const text = ids.join('\n');
+
+        if (!navigator.clipboard ||
+            !navigator.clipboard.writeText) {
+            this.showCopyFallback(text, $status);
+            return;
+        }
+
+        navigator.clipboard.writeText(text).then(function() {
+            $status.text(
+                ids.length.toLocaleString() +
+                ' allele identifiers copied.'
+            );
+        }, function() {
+            self.showCopyFallback(text, $status);
+        });
+    };
+
+    Landscape.prototype.showCopyFallback = function(text, $status) {
+        $status.empty();
+
+        $('<span>').text(
+            'Select and copy the allele identifiers below.'
+        ).appendTo($status);
+
+        const $textarea = $('<textarea>', {
+            class: 'le_copy_fallback',
+            rows: 5,
+            readonly: true,
+            'aria-label': 'Matching allele identifiers'
+        }).val(text).appendTo($status);
+
+        $textarea[0].focus();
+        $textarea[0].select();
+    };
+
+    Landscape.prototype.applyMatchingAlleles = function(result, $status) {
+        const $form = $('#locus_explorer_form');
+
+        if (!$form.length) {
+            $status.text('The analysis selection form is unavailable.');
+            return;
+        }
+
+        if ($form.find('#locus').val() !== result.locus) {
+            $status.text(
+                'The selected locus has changed. ' +
+                'Reload the analysis before applying this selection.'
+            );
+            return;
+        }
+
+        const $analysis = $form.find(
+            'button[name="analysis"][aria-current="page"]'
+        );
+
+        if (!$analysis.length) {
+            $status.text('The current analysis could not be identified.');
+            return;
+        }
+
+        $form.find('#selection').val('custom');
+
+        $form.find('#allele_paste_list').val(
+            result.allele_ids.join('\n')
+        );
+
+        $form.find('#selection').trigger('change');
+
+        $form.find('#allele_paste_list').trigger('input');
+
+        $analysis[0].click();
+    };
+
+
+    Landscape.prototype.renderProteinAlleleActions = function(
+        $container, groupId
+    ) {
+        const self = this;
+
+        const $actions = $('<div>', {
+            class: 'locus_variation_controls'
+        }).appendTo($container);
+
+        const $status = $('<div>', {
+            class: 'protein_selection_status',
+            role: 'status'
+        });
+
+        const $analyse = $('<button>', {
+            type: 'button',
+            class: 'small_submit le_button'
+        }).text('Analyse protein group alleles');
+
+        const $copy = $('<button>', {
+            type: 'button',
+            class: 'button le_button'
+        }).text('Copy all group IDs');
+
+        $actions.append($analyse, $copy);
+        $container.append($status);
+
+        const $buttons = $analyse.add($copy);
+
+        $analyse.on('click', function() {
+            self.performMatchingAlleleAction(
+                'analyse',
+                { group_id: groupId },
+                $status,
+                $buttons
+            );
+        });
+
+        $copy.on('click', function() {
+            self.performMatchingAlleleAction(
+                'copy',
+                { group_id: groupId },
+                $status,
+                $buttons
+            );
+        });
     };
 
 
@@ -2596,6 +2823,7 @@ var BIGSdbLocusExplorer = (function() {
                 class: 'protein_members_status',
                 role: 'status'
             }).appendTo($panel);
+            this.renderProteinAlleleActions($panel, groupId);
 
             $('<div>', {
                 class: 'protein_members_ids'
@@ -3124,11 +3352,21 @@ var BIGSdbLocusExplorer = (function() {
         this.$root.find(
             '.sequence_protein_ids, ' +
             '.sequence_protein_navigation, ' +
-            '.sequence_protein_status'
+            '.sequence_protein_status,' +
+            '.sequence_protein_actions'
         ).empty();
+        this.cancelMatchingAlleleRequest();
     };
 
+    Landscape.prototype.cancelMatchingAlleleRequest = function() {
+        const request = this.matchingAllelesRequest;
 
+        this.matchingAllelesRequest = null;
+
+        if (request) {
+            request.abort();
+        }
+    };
 
     Landscape.prototype.showProteinMembership = function(groupId, offset = 0) {
         const self = this;
@@ -3165,6 +3403,11 @@ var BIGSdbLocusExplorer = (function() {
         if (!sameGroup) {
             $members.empty();
             $navigation.empty();
+            this.renderProteinAlleleActions(
+                $panel.find('.sequence_protein_actions').empty(),
+                groupId
+            );
+            this.cancelMatchingAlleleRequest();
         }
 
         $status.text('Retrieving allele identifiers...');

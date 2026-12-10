@@ -752,32 +752,24 @@ sub _print_overview_locus_link {
 
 sub _print_overview_summary {
 	my ( $self, $context, $stats ) = @_;
-
 	my $summary = $self->_get_overview_summary( $context, $stats );
 	$self->_print_metrics($summary);
-
 	return;
 }
 
 sub _print_metrics {
 	my ( $self, $metrics ) = @_;
-
 	say q(<div class="locus_explorer_metrics">);
-
 	foreach my $metric (@$metrics) {
 		my ( $label, $value ) = @$metric;
-
 		$label = CGI::escapeHTML($label);
 		$value = CGI::escapeHTML( $value // '-' );
-
 		say q(<div class="locus_explorer_metric">);
 		say qq(<div class="locus_explorer_metric_label">$label</div>);
 		say qq(<div class="locus_explorer_metric_value">$value</div>);
 		say q(</div>);
 	}
-
 	say q(</div>);
-
 	return;
 }
 
@@ -1354,6 +1346,7 @@ sub _print_sequence_protein_members {
 	  . q(<span class="fas fa-times" aria-hidden="true"></span></button>);
 	say q(</div>);
 	say q(<p class="sequence_protein_status" role="status"></p>);
+	say q(<div class="sequence_protein_actions"></div>);
 	say q(<div class="sequence_protein_ids"></div>);
 	say q(<div class="sequence_protein_navigation"></div>);
 	say q(</section>);
@@ -1586,24 +1579,31 @@ sub _print_site_membership_panel {
 	say q(<p class="variation_copy_status" role="status"></p>);
 	say q(<div class="variation_inspection_members"></div>);
 	say q(<div class="variation_inspection_navigation"></div>);
+	say q(<button type="button" class="button le_button variation_inspection_copy" disabled>)
+	  . q(<span class="fas fa-copy" aria-hidden="true"></span> )
+	  . q(Copy displayed IDs</button>);
 	say q(<div class="variation_protein_members" hidden></div>);
 	say q(<div class="variation_profile_results"></div>);
 	say q(<p><a class="variation_site_link" hidden>)
 	  . q(Open standalone Site Explorer )
 	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></a></p>);
 	say q(</div></details>);
+	say q(<p class="variation_selection_status" role="status"></p>);
 	return;
 }
 
 sub _print_membership_actions {
 	my ($self) = @_;
 	say q(<div class="locus_variation_controls le_membership_actions">);
+	say q(<button type="button" class="small_submit le_button variation_analyse_alleles" disabled>)
+	  . q(<span class="fas fa-chart-line" aria-hidden="true"></span> )
+	  . q(Analyse these alleles</button>);
+	say q(<button type="button" class="button le_button variation_copy_all" disabled>)
+	  . q(<span class="fas fa-copy" aria-hidden="true"></span> )
+	  . q(Copy all matching IDs</button>);
 	say q(<button type="button" class="button le_button variation_inspection_sequences" disabled>)
 	  . q(<span class="fas fa-align-left" aria-hidden="true"></span> )
 	  . q(View matching sequences</button>);
-	say q(<button type="button" class="button le_button variation_inspection_copy" disabled>)
-	  . q(<span class="fas fa-copy" aria-hidden="true"></span> )
-	  . q(Copy displayed IDs</button>);
 	say q(<button type="button" class="button le_button variation_inspection_profiles" disabled>)
 	  . q(<span class="fas fa-chart-bar" aria-hidden="true"></span> )
 	  . q(Calculate scheme profiles</button>);
@@ -1618,62 +1618,41 @@ sub _format_variation_value {
 	  : '-';
 }
 
-
 sub _print_translation_summary {
 	my ( $self, $locus, $resources ) = @_;
-
 	my $summary  = $resources->{'summary'};
 	my $metadata = $resources->{'metadata'};
 	my $cleaned  = $self->clean_locus($locus);
-
 	say q(<div class="box" id="translation_summary">);
 	say qq(<h3>$cleaned</h3>);
-	say qq(<p>ORF: $metadata->{'orf'}; )
-	  . qq(genetic code: $metadata->{'translation_table'}.</p>);
-
-	$self->_print_metrics(
-		$self->_get_translation_metrics($summary)
-	);
-
+	say qq(<p>ORF: $metadata->{'orf'}; ) . qq(genetic code: $metadata->{'translation_table'}.</p>);
+	$self->_print_metrics( $self->_get_translation_metrics($summary) );
 	say q(<h3>Translation quality</h3>);
-
-	$self->_print_metrics(
-		$self->_get_translation_quality_metrics($summary)
-	);
-
+	$self->_print_metrics( $self->_get_translation_quality_metrics($summary) );
 	say q(<p class="comment">Protein representation is calculated from allele definitions, )
 	  . q(not isolate frequencies. Translation quality categories may overlap.</p>);
 	say q(</div>);
-
 	return;
 }
 
 sub _get_translation_metrics {
 	my ( $self, $summary ) = @_;
-
 	my $protein_count = $summary->{'aligned_protein_count'};
-
 	my $alleles_per_protein =
 	  $protein_count
-	  ? BIGSdb::Utils::decimal_place(
-		$summary->{'translated_allele_count'} / $protein_count, 2
-	  )
+	  ? BIGSdb::Utils::decimal_place( $summary->{'translated_allele_count'} / $protein_count, 2 )
 	  : '-';
-
 	my $length_range = '-';
-
 	if ( defined $summary->{'min_length'} ) {
 		$length_range =
-		  $summary->{'min_length'} == $summary->{'max_length'}
+			$summary->{'min_length'} == $summary->{'max_length'}
 		  ? $summary->{'min_length'}
 		  : "$summary->{'min_length'}-$summary->{'max_length'}";
 	}
-
 	my $mean_length =
 	  defined $summary->{'mean_length'}
 	  ? BIGSdb::Utils::decimal_place( $summary->{'mean_length'}, 2 )
 	  : '-';
-
 	return [
 		[ 'Allele definitions',          $summary->{'allele_count'} ],
 		[ 'Distinct non-empty proteins', $protein_count ],
@@ -1686,7 +1665,6 @@ sub _get_translation_metrics {
 
 sub _get_translation_quality_metrics {
 	my ( $self, $summary ) = @_;
-
 	return [
 		[ 'Empty translations',              $summary->{'empty_translation_count'} ],
 		[ 'Alleles with internal stops',     $summary->{'alleles_with_internal_stops'} ],
@@ -1695,7 +1673,6 @@ sub _get_translation_quality_metrics {
 		[ 'Alleles with incomplete codons',  $summary->{'alleles_with_incomplete_codon'} ]
 	];
 }
-
 
 sub _print_translation_downloads {
 	my ( $self, $resources ) = @_;
@@ -3267,7 +3244,8 @@ sub _get_job_alignment_resource {
 sub _is_inspection_function {
 	my ( $self, $function ) = @_;
 	return
-	  scalar grep { $_ eq $function } qw(siteMembers proteinMembers sequenceWindow siteProfiles siteProfileMembers);
+	  scalar grep { $_ eq $function }
+	  qw(siteMembers proteinMembers sequenceWindow siteProfiles siteProfileMembers matchingAlleles);
 }
 
 sub _sequence_inspection {
@@ -3288,6 +3266,7 @@ sub _sequence_inspection {
 		sequenceWindow     => sub { $self->_get_sequence_window($resource) },
 		siteProfiles       => sub { $self->_get_site_profiles($resource) },
 		siteProfileMembers => sub { $self->_get_site_profile_members($resource) },
+		matchingAlleles    => sub { $self->_get_matching_alleles($resource) },
 	);
 	my $handler  = $handlers{$function};
 	my $response = $handler ? $handler->() : undef;
@@ -3522,29 +3501,66 @@ sub _add_protein_site_members {
 
 sub _get_protein_members {
 	my ( $self, $resource ) = @_;
-	return if $resource->{'operation'} ne 'translate';
-	my $group_id = $self->{'cgi'}->param('group_id');
-	return if !defined $group_id;
-	return if $group_id !~ /\Aprotein_[1-9][0-9]*\z/x;
+	my $group_id   = $self->{'cgi'}->param('group_id');
+	my $allele_ids = $self->_get_protein_group_allele_ids( $resource, $group_id );
+	return if !defined $allele_ids;
 	my $pagination = $self->_get_inspection_pagination( DEFAULT_INSPECTION_LIMIT, MAX_INSPECTION_LIMIT );
 	return if !$pagination;
+	my $ids = $self->_sort_matching_allele_ids( $resource->{'locus'}, $allele_ids );
+	return {
+		status       => 'ok',
+		group_id     => $group_id,
+		total        => scalar @$ids,
+		allele_count => scalar @$ids,
+		%$pagination,
+		allele_ids => $self->_paginate_inspection_records( $ids, $pagination )
+	};
+}
+
+sub _get_protein_group_allele_ids {
+	my ( $self, $resource, $group_id ) = @_;
+	return if $resource->{'operation'} ne 'translate';
+	return if !defined $group_id;
+	return if $group_id !~ /\Aprotein_[1-9][0-9]*\z/x;
 	my ($group) = grep { $_->{'id'} eq $group_id } @{ $resource->{'records'} };
 	return if !$group;
-	my $locus_info =
-	  $self->{'datastore'}->get_locus_info( $resource->{'locus'} );
-	my @ids = map { "$_" } @{ $group->{'allele_ids'} };
+	return $group->{'allele_ids'};
+}
+
+sub _get_matching_alleles {
+	my ( $self, $resource ) = @_;
+	my $q        = $self->{'cgi'};
+	my $group_id = $q->param('group_id');
+	my $allele_ids;
+	if ( defined $group_id ) {
+		return if defined scalar $q->param('pos');
+		return if defined scalar $q->param('residue');
+		$allele_ids = $self->_get_protein_group_allele_ids( $resource, $group_id );
+	} else {
+		my $site = $self->_get_inspection_site($resource);
+		return if !$site;
+		$allele_ids = $self->_get_site_allele_ids( $resource, $site );
+	}
+	return if !defined $allele_ids;
+	my $ids = $self->_sort_matching_allele_ids( $resource->{'locus'}, $allele_ids );
+	return {
+		status       => 'ok',
+		locus        => $resource->{'locus'},
+		allele_count => scalar @$ids,
+		allele_ids   => $ids
+	};
+}
+
+sub _sort_matching_allele_ids {
+	my ( $self, $locus, $allele_ids ) = @_;
+	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
+	my %seen;
+	my @ids = grep { !$seen{$_}++ } @$allele_ids;
 	@ids =
 	  $locus_info->{'allele_id_format'} eq 'integer'
 	  ? sort { $a <=> $b } @ids
 	  : sort @ids;
-	return {
-		status       => 'ok',
-		group_id     => $group_id,
-		total        => scalar @ids,
-		allele_count => scalar @ids,
-		%$pagination,
-		allele_ids => $self->_paginate_inspection_records( \@ids, $pagination )
-	};
+	return [ map { "$_" } @ids ];
 }
 
 sub _get_missing_sequence_ids {

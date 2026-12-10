@@ -1019,4 +1019,63 @@ subtest 'Translation quality dashboard metrics' => sub {
 		'All translation quality metrics preserved'
 	);
 };
+subtest 'Complete residue allele membership' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( pos     => 1 );
+	$q->param( residue => 'A' );
+	$q->param( limit   => 1 );
+	my $result = $plugin->_get_matching_alleles($resource);
+	is( $result->{'status'},       'ok', 'Successful retrieval' );
+	is( $result->{'allele_count'}, 3,    'Complete allele count' );
+	is_deeply( $result->{'allele_ids'}, [ '1', '2', '10' ],
+		'Complete membership returned independently of pagination' );
+};
+subtest 'Complete translated residue membership' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( pos     => 1 );
+	$q->param( residue => 'M' );
+	my $result = $plugin->_get_matching_alleles($resource);
+	is( $result->{'allele_count'}, 4, 'Four constituent alleles' );
+	is_deeply( $result->{'allele_ids'}, [ '1', '2', '3', '10' ], 'Complete nucleotide allele membership returned' );
+};
+subtest 'Complete protein group allele membership' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( group_id => 'protein_1' );
+	my $result = $plugin->_get_matching_alleles($resource);
+	is( $result->{'allele_count'}, 3, 'Three constituent alleles' );
+	is_deeply( $result->{'allele_ids'}, [ '1', '2', '10' ], 'Complete protein group membership returned' );
+	$q->param( group_id => 'protein_999' );
+	ok( !$plugin->_get_matching_alleles($resource), 'Unknown protein group rejected' );
+};
+subtest 'Ambiguous matching allele request' => sub {
+	my $plugin   = make_inspection_plugin('translate');
+	my $resource = $plugin->_get_inspection_resource;
+	my $q        = $plugin->{'cgi'};
+	$q->param( group_id => 'protein_1' );
+	$q->param( pos      => 1 );
+	$q->param( residue  => 'M' );
+	ok( !$plugin->_get_matching_alleles($resource), 'Combined site and protein group selection rejected' );
+};
+subtest 'Sort complete allele membership' => sub {
+	my $plugin = make_inspection_plugin('align');
+	$plugin->{'datastore'}->{'allele_id_format'} = 'text';
+	my $ids = $plugin->_sort_matching_allele_ids( 'test_locus', [ 'allele-B', 'allele-A', 'allele-B' ] );
+	is_deeply( $ids, [ 'allele-A', 'allele-B' ], 'Text identifiers sorted and deduplicated' );
+};
+subtest 'Empty complete allele membership' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $resource = $plugin->_get_inspection_resource;
+	$plugin->{'cgi'}->param( pos     => 1 );
+	$plugin->{'cgi'}->param( residue => 'G' );
+	my $result = $plugin->_get_matching_alleles($resource);
+	is( $result->{'status'},       'ok', 'Valid empty selection' );
+	is( $result->{'allele_count'}, 0,    'No matching alleles' );
+	is_deeply( $result->{'allele_ids'}, [], 'Empty identifier list' );
+};
 done_testing;

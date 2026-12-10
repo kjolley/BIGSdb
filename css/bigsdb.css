@@ -4425,7 +4425,6 @@ a.variation_allele_id:hover {
 	cursor: default;
 }
 
-
 /* Integrated Locus Explorer site inspection */
 
 button.variation_inspect_residue {
@@ -4628,6 +4627,34 @@ button.variation_protein_group:hover {
 .le_membership_actions {
 	padding-bottom: 0.8em;
 	border-bottom: 1px solid var(--button-small-border);
+}
+/* Locus Explorer complete allele selection */
+
+.variation_selection_status:empty,
+.protein_selection_status:empty {
+	display: none;
+}
+
+.le_copy_fallback {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 40em;
+	margin: 0.5em 0;
+	padding: 0.5em;
+	resize: vertical;
+	font-family: monospace;
+	color: var(--text);
+	background: var(--bg-page);
+	border: 1px solid var(--selects-border);
+	border-radius: 3px;
+}
+
+/* Left-align allele identifiers in the protein groups table. */
+
+#protein_groups table th:last-child,
+#protein_groups table td:last-child {
+	text-align: left;
 }
 
 .variation_sequence_explorer[hidden],
