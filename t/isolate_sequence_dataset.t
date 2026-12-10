@@ -19,19 +19,19 @@ use BIGSdb::IsolateSequenceDataset;
 	package TestDatastore;
 
 	sub run_query {
-		my ( $self, $qry ) = @_;
+		my ( $self, $qry, $values ) = @_;
 		if ( $qry =~ /\ASELECT\ id\ FROM\ /x ) {
 			return $self->{'isolates'};
+		}
+		if ( $qry =~ /isolate_id\ IN\ \(\?/x ) {
+			my ( undef, @ids ) = @$values;
+			$self->{'selected_ids'} = \@ids;
 		}
 		if ( $qry =~ /FROM\ allele_designations/x ) {
 			return $self->_get_designation_rows;
 		}
 		if ( $qry =~ /FROM\ allele_sequences/x ) {
 			return $self->_get_tag_rows($qry);
-		}
-		if ( $qry =~ /\ADROP\ TABLE/x ) {
-			delete $self->{'selected_ids'};
-			return;
 		}
 		die "Unexpected query: $qry";
 	}
@@ -81,6 +81,16 @@ use BIGSdb::IsolateSequenceDataset;
 			}
 		}
 		return \@rows;
+	}
+
+	sub do {
+		my ( $self, $qry ) = @_;
+		return 1 if $qry =~ /\AANALYZE\ /x;
+		if ( $qry =~ /\ADROP\ TABLE/x ) {
+			delete $self->{'selected_ids'};
+			return 1;
+		}
+		die "Unexpected statement: $qry";
 	}
 }
 {
@@ -154,6 +164,7 @@ sub make_provider {
 	  'TestContigManager';
 	my $provider = BIGSdb::IsolateSequenceDataset->new(
 		{
+			db            => $datastore,
 			datastore     => $datastore,
 			contigManager => $contig_manager,
 			view          => 'isolates'
@@ -261,7 +272,6 @@ subtest 'Bulk sequence metadata retrieval' => sub {
 	is( $datastore->{'tag_queries'},                    1, 'Single bulk tag metadata query' );
 	is( $contig_manager->{'calls'},                     1, 'Only required tagged fragment retrieved' );
 	is( $dataset->{'counts'}->{'sequence_occurrences'}, 3, 'Acquisition semantics unchanged' );
-	ok( !exists $datastore->{'selected_ids'}, 'Temporary selection table removed' );
 };
 subtest 'Bulk query count independent of isolate count' => sub {
 	my ( $provider, $datastore ) = make_provider();
@@ -277,5 +287,6 @@ subtest 'Bulk query count independent of isolate count' => sub {
 	is( $datastore->{'locus'}->{'calls'}->{'1'},        1,      'External allele retrieved once' );
 	is( $dataset->{'counts'}->{'sequence_occurrences'}, 10_000, 'All sequence occurrences retained' );
 	is( $dataset->{'counts'}->{'distinct_sequences'},   1,      'Identical sequences grouped' );
+	ok( !exists $datastore->{'selected_ids'}, 'Temporary selection table removed' );
 };
 done_testing;

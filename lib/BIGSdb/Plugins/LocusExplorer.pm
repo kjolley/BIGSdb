@@ -69,6 +69,7 @@ sub get_attributes {
 		  . 'calculate the GC content, codon usage, and generate aligned translated sequences for selected alleles.',
 		category   => 'Analysis',
 		menutext   => 'Locus Explorer',
+		buttontext => 'Locus Explorer',
 		module     => 'LocusExplorer',
 		url        => "$self->{'config'}->{'doclink'}/data_analysis/locus_explorer.html",
 		version    => '2.0.0',
@@ -3950,6 +3951,7 @@ sub _get_isolate_dataset {
 	my ( $self, $context ) = @_;
 	my $provider = BIGSdb::IsolateSequenceDataset->new(
 		{
+			db => $self->{'db'},
 			datastore     => $self->{'datastore'},
 			contigManager => $self->{'contigManager'},
 			view          => $self->{'system'}->{'view'}

@@ -25,6 +25,7 @@ use Try::Tiny;
 use BIGSdb::Exceptions;
 use BIGSdb::SequenceDataset qw(group_sequence_records get_dataset_counts);
 use BIGSdb::Utils;
+use constant TEMP_TABLE_THRESHOLD => 1000;
 my $logger = get_logger('BIGSdb.Plugins');
 
 sub new {
@@ -33,6 +34,7 @@ sub new {
 		datastore     => $args->{'datastore'},
 		contigManager => $args->{'contigManager'},
 		view          => $args->{'view'},
+		db            => $args->{'db'},
 		allele_cache  => {}
 	};
 	bless $self, $class;
@@ -109,17 +111,31 @@ sub _get_records {
 
 sub _get_sequence_metadata {
 	my ( $self, $locus, $isolate_ids, $locus_info, $options ) = @_;
-	my $datastore  = $self->{'datastore'};
-	my $temp_table = $datastore->create_temp_list_table_from_array( 'integer', $isolate_ids );
-	BIGSdb::Exception::Database::Connection->throw('Cannot create isolate selection table') if !$temp_table;
-	my $designations = $self->_get_designation_metadata( $locus, $temp_table );
+	my $datastore = $self->{'datastore'};
+	my ( $temp_table, $clause, @params );
+	if ( @$isolate_ids < TEMP_TABLE_THRESHOLD ) {
+		my $placeholders = join ',', ('?') x @$isolate_ids;
+		$clause = "isolate_id IN ($placeholders)";
+		@params = @$isolate_ids;
+	} else {
+		$temp_table = $datastore->create_temp_list_table_from_array( 'integer', $isolate_ids );
+		BIGSdb::Exception::Database::Connection->throw('Cannot create isolate selection table') if !$temp_table;
+		$self->{'db'}->do("ANALYZE $temp_table");
+		$clause = "isolate_id IN (SELECT value FROM $temp_table)";
+	}
+	my $filter = {
+		clause => $clause,
+		params => \@params
+	};
+	my $designations = $self->_get_designation_metadata( $locus, $filter );
 	my $tags         = {};
 	if (   $locus_info->{'data_type'} eq 'DNA'
 		&& $self->{'contigManager'} )
 	{
-		$tags = $self->_get_tag_metadata( $locus, $temp_table, $options );
+		$tags = $self->_get_tag_metadata( $locus, $filter, $options );
 	}
-	$datastore->run_query("DROP TABLE $temp_table");
+	$self->{'db'}->do("DROP TABLE $temp_table")
+	  if defined $temp_table;
 	return {
 		designations => $designations,
 		tags         => $tags
@@ -127,14 +143,14 @@ sub _get_sequence_metadata {
 }
 
 sub _get_designation_metadata {
-	my ( $self, $locus, $temp_table ) = @_;
+	my ( $self, $locus, $filter ) = @_;
 	my $qry =
 		'SELECT DISTINCT isolate_id,allele_id FROM allele_designations '
-	  . 'WHERE locus=? '
-	  . "AND isolate_id IN (SELECT value FROM $temp_table) "
+	  . "WHERE locus=? AND $filter->{'clause'} "
 	  . q(AND allele_id NOT IN ('0','N','P') )
 	  . 'ORDER BY isolate_id,allele_id';
-	my $rows = $self->{'datastore'}->run_query( $qry, $locus, { fetch => 'all_arrayref' } );
+	my $rows =
+	  $self->{'datastore'}->run_query( $qry, [ $locus, @{ $filter->{'params'} } ], { fetch => 'all_arrayref' } );
 	my %designations;
 	foreach my $row (@$rows) {
 		push @{ $designations{ $row->[0] } }, $row->[1];
@@ -143,14 +159,14 @@ sub _get_designation_metadata {
 }
 
 sub _get_tag_metadata {
-	my ( $self, $locus, $temp_table, $options ) = @_;
+	my ( $self, $locus, $filter, $options ) = @_;
 	my $qry =
 		'SELECT isolate_id,id,seqbin_id,start_pos,end_pos,reverse,complete '
-	  . 'FROM allele_sequences WHERE locus=? '
-	  . "AND isolate_id IN (SELECT value FROM $temp_table)";
+	  . "FROM allele_sequences WHERE locus=? AND $filter->{'clause'}";
 	$qry .= ' AND complete' if $options->{'exclude_incompletes'};
 	$qry .= ' ORDER BY isolate_id,id';
-	my $rows = $self->{'datastore'}->run_query( $qry, $locus, { fetch => 'all_arrayref', slice => {} } );
+	my $rows = $self->{'datastore'}
+	  ->run_query( $qry, [ $locus, @{ $filter->{'params'} } ], { fetch => 'all_arrayref', slice => {} } );
 	my %tags;
 	foreach my $row (@$rows) {
 		push @{ $tags{ $row->{'isolate_id'} } }, $row;
