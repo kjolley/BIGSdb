@@ -1676,21 +1676,24 @@ var BIGSdbLocusExplorer = (function() {
         this.updateSiteLink(site);
     };
 
-    Landscape.prototype.cancelInspectionRequests = function() {
-        [
-            'inspectionRequest',
-            'profileRequest',
-            'proteinRequest'
-        ].forEach(function(key) {
-            const request = this[key];
+	Landscape.prototype.cancelInspectionRequests = function() {
+		[
+			'inspectionRequest',
+			'profileRequest',
+			'proteinRequest',
+			'profileMembersRequest'
+		].forEach(function(key) {
+			const request = this[key];
 
-            this[key] = null;
+			this[key] = null;
 
-            if (request) {
-                request.abort();
-            }
-        }, this);
-    };
+			if (request) {
+				request.abort();
+			}
+		}, this);
+
+		this.cancelMatchingAlleleRequest();
+	};
 
     Landscape.prototype.clearInspection = function() {
         this.inspection = null;
