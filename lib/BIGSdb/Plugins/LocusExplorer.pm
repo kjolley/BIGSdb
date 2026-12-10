@@ -361,7 +361,7 @@ sub _get_selected_sequence_records {
 	return \@matching;
 }
 
-sub _get_overview_records {
+sub _get_defined_allele_records {
 	my ( $self, $context ) = @_;
 	my $locus      = $context->{'locus'};
 	my $allele_ids = $context->{'selection'}->{'allele_ids'};
@@ -379,6 +379,12 @@ sub _get_overview_records {
 	  : 'allele_id';
 	$query .= " ORDER BY $order";
 	return $self->{'datastore'}->run_query( $query, $locus, { fetch => 'all_arrayref', slice => {} } );
+}
+
+sub _get_sequence_records {
+	my ( $self, $context ) = @_;
+
+	return $self->_get_defined_allele_records($context);
 }
 
 sub get_html_header {
@@ -652,7 +658,7 @@ sub _dispatch_analysis {
 
 sub _overview {
 	my ( $self, $context ) = @_;
-	my $records = $self->_get_overview_records($context);
+	my $records = $self->_get_sequence_records ($context);
 	if ( !@$records ) {
 		$self->print_bad_status( { message => q(No sequences retrieved for analysis.) } );
 		return;
@@ -3106,7 +3112,7 @@ sub get_freq_table {
 
 sub _get_alignment_records {
 	my ( $self, $context ) = @_;
-	my $records = $self->_get_overview_records($context);
+	my $records = $self->_get_sequence_records ($context);
 	return [ map { +{ id => $_->{'id'}, sequence => $_->{'sequence'} } } @$records ];
 }
 
