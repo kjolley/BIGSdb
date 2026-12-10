@@ -3967,6 +3967,7 @@ button.le_button.small_submit:disabled:hover {
 	border: 1px solid rgba(128, 128, 128, 0.25);
 	border-radius: 0.4em;
 	min-width: 0;
+	background: rgba(128, 128, 128, 0.045);
 }
 
 .locus_explorer_metric_label {
@@ -4272,6 +4273,7 @@ button.le_button.small_submit:disabled:hover {
 	overflow-wrap: anywhere;
 	font-family: monospace;
 }
+
 /* Locus Explorer nomenclature record links */
 
 button.le_record_link {
@@ -4628,6 +4630,7 @@ button.variation_protein_group:hover {
 	padding-bottom: 0.8em;
 	border-bottom: 1px solid var(--button-small-border);
 }
+
 /* Locus Explorer complete allele selection */
 
 .variation_selection_status:empty,
