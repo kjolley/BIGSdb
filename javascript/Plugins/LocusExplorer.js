@@ -1286,7 +1286,8 @@ var BIGSdbLocusExplorer = (function() {
         }
 
         const mode = this.sequenceSelectionMode;
-        const active = this.sequenceFilter || this.inspection;
+        const active = this.inspection ||
+            (mode === 'site' ? this.sequenceFilter : null);
         const custom = mode === 'alleles' || mode === 'proteins';
 
         const $option = $filter.find('option[value="site"]');
@@ -1676,24 +1677,24 @@ var BIGSdbLocusExplorer = (function() {
         this.updateSiteLink(site);
     };
 
-	Landscape.prototype.cancelInspectionRequests = function() {
-		[
-			'inspectionRequest',
-			'profileRequest',
-			'proteinRequest',
-			'profileMembersRequest'
-		].forEach(function(key) {
-			const request = this[key];
+    Landscape.prototype.cancelInspectionRequests = function() {
+        [
+            'inspectionRequest',
+            'profileRequest',
+            'proteinRequest',
+            'profileMembersRequest'
+        ].forEach(function(key) {
+            const request = this[key];
 
-			this[key] = null;
+            this[key] = null;
 
-			if (request) {
-				request.abort();
-			}
-		}, this);
+            if (request) {
+                request.abort();
+            }
+        }, this);
 
-		this.cancelMatchingAlleleRequest();
-	};
+        this.cancelMatchingAlleleRequest();
+    };
 
     Landscape.prototype.clearInspection = function() {
         this.inspection = null;
@@ -1782,10 +1783,9 @@ var BIGSdbLocusExplorer = (function() {
 
         this.inspection = state;
         if (this.sequenceSelectionMode === 'site' &&
-            this.sequenceFilter &&
-            (this.sequenceFilter.position !== state.position ||
+            (!this.sequenceFilter ||
+                this.sequenceFilter.position !== state.position ||
                 this.sequenceFilter.residue !== state.residue)) {
-
             this.sequenceFilter = {
                 position: state.position,
                 residue: state.residue
