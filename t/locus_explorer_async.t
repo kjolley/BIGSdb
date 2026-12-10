@@ -52,6 +52,17 @@ Log::Log4perl->easy_init($OFF);
 			data_type        => 'DNA'
 		};
 	}
+
+	sub run_query {
+		my ( $self, $qry ) = @_;
+		if ( $qry =~ /new_version\ IS\ NULL/x ) {
+			return $self->{'current_isolates'} // [];
+		}
+		if ( $qry =~ /\ASELECT\ id\ FROM\ /x ) {
+			return $self->{'isolates'} // [];
+		}
+		die "Unexpected query: $qry";
+	}
 }
 {
 
@@ -1225,12 +1236,64 @@ subtest 'Invalid isolate sequence options' => sub {
 	my $plugin = make_plugin();
 	my $q      = $plugin->{'cgi'};
 	$q->param( sequence_source => 'invalid' );
-	ok(
-		!$plugin->_get_isolate_sequence_options,
-		'Invalid sequence source rejected'
-	);
+	ok( !$plugin->_get_isolate_sequence_options, 'Invalid sequence source rejected' );
 	$q->param( sequence_source     => 'designation' );
 	$q->param( exclude_incompletes => 2 );
 	ok( !$plugin->_get_isolate_sequence_options, 'Invalid incomplete sequence option rejected' );
+};
+
+sub make_versioned_isolate_plugin {
+	my $plugin = make_plugin();
+	$plugin->{'system'}->{'dbtype'}              = 'isolates';
+	$plugin->{'system'}->{'view'}                = 'isolates';
+	$plugin->{'datastore'}->{'isolates'}         = [ 1, 2, 3 ];
+	$plugin->{'datastore'}->{'current_isolates'} = [ 2, 3 ];
+	return $plugin;
+}
+subtest 'Default isolate selection excludes historical versions' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $available = $plugin->_get_available_isolates;
+	is_deeply( $available, [ 1, 2, 3 ], 'All accessible versions available for explicit selection' );
+	my $selection = $plugin->_resolve_isolate_selection($available);
+	is( $selection->{'mode'}, 'all', 'Default selection mode' );
+	is_deeply( $selection->{'isolate_ids'}, [ 2, 3 ], 'Only current isolates selected by default' );
+	ok( !$selection->{'error'}, 'Selection accepted' );
+};
+subtest 'All isolates excludes historical versions' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'cgi'}->param( selection => 'all' );
+	my $selection = $plugin->_resolve_isolate_selection( $plugin->_get_available_isolates );
+	is_deeply( $selection->{'isolate_ids'}, [ 2, 3 ], 'Explicit all selection includes current isolates only' );
+};
+subtest 'Custom selection permits historical versions' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'cgi'}->param( selection          => 'custom' );
+	$plugin->{'cgi'}->param( isolate_paste_list => '1 3' );
+	my $selection = $plugin->_resolve_isolate_selection( $plugin->_get_available_isolates );
+	is_deeply( $selection->{'isolate_ids'}, [ 1, 3 ], 'Explicitly selected historical version retained' );
+	ok( !$selection->{'error'}, 'Historical selection accepted' );
+};
+subtest 'Query selection permits historical versions' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'cgi'}->param( selection  => 'query' );
+	$plugin->{'cgi'}->param( query_file => 'test_query' );
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::LocusExplorer::_get_requested_isolate_ids = sub {
+			return [ 1, 3 ];
+		};
+		my $selection = $plugin->_resolve_isolate_selection( $plugin->_get_available_isolates );
+		is_deeply( $selection->{'isolate_ids'}, [ 1, 3 ], 'Historical version retained from originating query' );
+		ok( !$selection->{'error'}, 'Query selection accepted' );
+	}
+};
+subtest 'Inaccessible historical isolate rejected' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'datastore'}->{'isolates'} = [ 2, 3 ];
+	$plugin->{'cgi'}->param( selection          => 'custom' );
+	$plugin->{'cgi'}->param( isolate_paste_list => '1 3' );
+	my $selection = $plugin->_resolve_isolate_selection( $plugin->_get_available_isolates );
+	ok( $selection->{'error'}, 'Inaccessible historical isolate rejected' );
+	is_deeply( $selection->{'isolate_ids'}, [], 'Invalid selection not partially applied' );
 };
 done_testing;

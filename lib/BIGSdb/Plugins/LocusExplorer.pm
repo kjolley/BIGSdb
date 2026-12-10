@@ -530,6 +530,13 @@ sub _get_available_isolates {
 	return $self->{'datastore'}->run_query( "SELECT id FROM $view ORDER BY id", undef, { fetch => 'col_arrayref' } );
 }
 
+sub _get_current_isolates {
+	my ($self) = @_;
+	my $view = $self->{'system'}->{'view'};
+	return $self->{'datastore'}->run_query( "SELECT DISTINCT id FROM $view " . 'WHERE new_version IS NULL ORDER BY id',
+		undef, { fetch => 'col_arrayref' } );
+}
+
 sub _resolve_isolate_selection {
 	my ( $self, $available ) = @_;
 	my $q          = $self->{'cgi'};
@@ -547,7 +554,7 @@ sub _resolve_isolate_selection {
 	};
 
 	if ( $mode eq 'all' ) {
-		$selection->{'isolate_ids'} = $available;
+		$selection->{'isolate_ids'} = $self->_get_current_isolates;
 		return $selection;
 	}
 	my $requested = $self->_get_requested_isolate_ids($selection);
@@ -1057,11 +1064,13 @@ sub _print_isolate_dataset_summary {
 			[ 'Isolates excluded',    $dataset->{'excluded_isolate_count'} ],
 			[ 'Sequence occurrences', $counts->{'sequence_occurrences'} ],
 			[ 'Distinct sequences',   $counts->{'distinct_sequences'} ],
-			[ 'Designated sequences', $sources->{'designation'} // 0 ],
-			[ 'Tagged sequences',     $sources->{'seqbin'}      // 0 ]
+			[ 'Occurrences from designations', $sources->{'designation'} // 0 ],
+			[ 'Occurrences from tags',         $sources->{'seqbin'}      // 0 ]
 		]
 	);
-	say q(<p class="comment">An isolate may contribute more than one sequence occurrence.</p>);
+	say q(<p class="comment">An isolate may contribute more than one sequence occurrence. )
+	  . q(Source counts describe the sequences actually retrieved, )
+	  . q(including those obtained from the alternative source where necessary.</p>);
 	say q(</div>);
 	return;
 }
@@ -2607,7 +2616,7 @@ sub _print_selection_fields {
 	push @modes, 'query' if $selection->{'query_file'};
 	push @modes, 'custom';
 	my $labels = {
-		all    => $self->_is_isolate_database ? 'All isolates' : 'All alleles',
+		all    => $self->_is_isolate_database ? 'All current isolates' : 'All alleles',
 		query  => 'Query results',
 		custom => 'Custom selection'
 	};
@@ -2670,7 +2679,14 @@ sub _print_selection_actions {
 	say q(<div class="le_action_bar">);
 	say q(<div class="le_selection_count">);
 	say q(<span class="fas fa-list-check" aria-hidden="true"></span> );
-	say qq(<span><strong>$selected_count</strong> of $total_count $unit selected.</span>);
+
+	if (   $self->_is_isolate_database
+		&& $context->{'selection'}->{'mode'} eq 'all' )
+	{
+		say qq(<span><strong>$selected_count</strong> current isolates selected.</span>);
+	} else {
+		say qq(<span><strong>$selected_count</strong> of $total_count $unit selected.</span>);
+	}
 	say q(</div>);
 	say q(<button type="submit" name="apply_selection" value="1" )
 	  . q(id="locus_explorer_apply" class="small_submit le_button" style="display:none">)

@@ -19,8 +19,27 @@ use BIGSdb::IsolateSequenceDataset;
 	package TestDatastore;
 
 	sub run_query {
-		my ($self) = @_;
-		return $self->{'isolates'};
+		my ( $self, $qry ) = @_;
+		if ( $qry =~ /\ASELECT\ id\ FROM\ /x ) {
+			return $self->{'isolates'};
+		}
+		if ( $qry =~ /FROM\ allele_designations/x ) {
+			return $self->_get_designation_rows;
+		}
+		if ( $qry =~ /FROM\ allele_sequences/x ) {
+			return $self->_get_tag_rows($qry);
+		}
+		if ( $qry =~ /\ADROP\ TABLE/x ) {
+			delete $self->{'selected_ids'};
+			return;
+		}
+		die "Unexpected query: $qry";
+	}
+
+	sub create_temp_list_table_from_array {
+		my ( $self, $type, $ids ) = @_;
+		$self->{'selected_ids'} = [@$ids];
+		return 'temp_isolate_selection';
 	}
 
 	sub get_locus_info {
@@ -33,14 +52,35 @@ use BIGSdb::IsolateSequenceDataset;
 		return $self->{'locus'};
 	}
 
-	sub get_allele_ids {
-		my ( $self, $isolate_id ) = @_;
-		return $self->{'designations'}->{$isolate_id} // [];
+	sub _get_designation_rows {
+		my ($self) = @_;
+		$self->{'designation_queries'}++;
+		my @rows;
+		foreach my $id ( @{ $self->{'selected_ids'} } ) {
+			my $allele_ids = $self->{'designations'}->{$id} // [];
+			my %seen;
+			foreach my $allele_id ( sort @$allele_ids ) {
+				next if $seen{$allele_id}++;
+				next if grep { $_ eq $allele_id } qw(0 N P);
+				push @rows, [ $id, $allele_id ];
+			}
+		}
+		return \@rows;
 	}
 
-	sub get_allele_sequence {
-		my ( $self, $isolate_id ) = @_;
-		return $self->{'tags'}->{$isolate_id} // [];
+	sub _get_tag_rows {
+		my ( $self, $qry ) = @_;
+		$self->{'tag_queries'}++;
+		my $exclude = $qry =~ /AND\ complete/x;
+		my @rows;
+		foreach my $id ( @{ $self->{'selected_ids'} } ) {
+			my $tags = $self->{'tags'}->{$id} // [];
+			foreach my $tag ( sort { $a->{'id'} <=> $b->{'id'} } @$tags ) {
+				next if $exclude && !$tag->{'complete'};
+				push @rows, { %$tag, isolate_id => $id };
+			}
+		}
+		return \@rows;
 	}
 }
 {
@@ -205,5 +245,37 @@ subtest 'Do not mix peptide and nucleotide sequences' => sub {
 	my $dataset = $provider->get_dataset( 'test_locus', [ 1, 3 ], { source => 'seqbin' } );
 	is( $dataset->{'counts'}->{'sequence_occurrences'}, 1, 'Only designated peptide sequence included' );
 	is( $contig_manager->{'calls'},                     0, 'No nucleotide tags retrieved for peptide locus' );
+	is( $datastore->{'tag_queries'} // 0,               0, 'Tag metadata not retrieved for peptide loci' );
+};
+subtest 'Bulk sequence metadata retrieval' => sub {
+	my ( $provider, $datastore, $contig_manager ) = make_provider();
+	my $dataset = $provider->get_dataset(
+		'test_locus',
+		[ 1, 2, 3, 4 ],
+		{
+			source              => 'designation',
+			exclude_incompletes => 1
+		}
+	);
+	is( $datastore->{'designation_queries'},            1, 'Single bulk designation query' );
+	is( $datastore->{'tag_queries'},                    1, 'Single bulk tag metadata query' );
+	is( $contig_manager->{'calls'},                     1, 'Only required tagged fragment retrieved' );
+	is( $dataset->{'counts'}->{'sequence_occurrences'}, 3, 'Acquisition semantics unchanged' );
+	ok( !exists $datastore->{'selected_ids'}, 'Temporary selection table removed' );
+};
+subtest 'Bulk query count independent of isolate count' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	my @ids = 1 .. 10_000;
+	$datastore->{'isolates'} = \@ids;
+	$datastore->{'tags'}     = {};
+	foreach my $id (@ids) {
+		$datastore->{'designations'}->{$id} = ['1'];
+	}
+	my $dataset = $provider->get_dataset( 'test_locus', \@ids, {} );
+	is( $datastore->{'designation_queries'},            1,      'One designation query for 10,000 isolates' );
+	is( $datastore->{'tag_queries'},                    1,      'One tag metadata query for 10,000 isolates' );
+	is( $datastore->{'locus'}->{'calls'}->{'1'},        1,      'External allele retrieved once' );
+	is( $dataset->{'counts'}->{'sequence_occurrences'}, 10_000, 'All sequence occurrences retained' );
+	is( $dataset->{'counts'}->{'distinct_sequences'},   1,      'Identical sequences grouped' );
 };
 done_testing;
