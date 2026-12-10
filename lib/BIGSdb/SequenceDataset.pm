@@ -65,6 +65,7 @@ sub get_dataset_counts {
 	my ($dataset) = @_;
 	my $occurrences = 0;
 	my %isolates;
+	my %sources;
 	foreach my $record ( @{ $dataset->{'records'} } ) {
 		$occurrences += $record->{'weight'} // 1;
 	}
@@ -72,12 +73,15 @@ sub get_dataset_counts {
 		foreach my $member (@$members) {
 			$isolates{ $member->{'isolate_id'} } = 1
 			  if defined $member->{'isolate_id'};
+			$sources{ $member->{'source'} }++
+			  if defined $member->{'source'};
 		}
 	}
 	return {
 		distinct_sequences   => scalar @{ $dataset->{'records'} },
 		sequence_occurrences => $occurrences,
-		isolate_count        => scalar keys %isolates
+		isolate_count        => scalar keys %isolates,
+		source_counts        => \%sources
 	};
 }
 1;

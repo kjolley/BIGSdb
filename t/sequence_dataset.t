@@ -27,7 +27,7 @@ subtest 'Group identical sequences' => sub {
 				id       => 'sequence_2',
 				sequence => 'ATGGAA',
 				weight   => 1
-			}
+			},
 		],
 		'Identical sequences grouped with occurrence weights'
 	);
@@ -51,7 +51,7 @@ subtest 'Preserve isolate provenance' => sub {
 				isolate_id => 12,
 				allele_id  => '10',
 				source     => 'designation',
-				sequence   => 'ATGAAA'
+				sequence   => 'ATGAAA',
 			},
 			{
 				id         => '2',
@@ -92,13 +92,19 @@ subtest 'Preserve isolate provenance' => sub {
 		{
 			distinct_sequences   => 2,
 			sequence_occurrences => 3,
-			isolate_count        => 2
+			isolate_count        => 2,
+			source_counts        => {
+				designation => 1,
+				seqbin      => 2
+			}
 		},
 		'Isolate and sequence occurrence counts distinguished'
 	);
 };
 subtest 'Empty sequences' => sub {
-	my $dataset = group_sequence_records( [ { id => '1', sequence => q() }, { id => '2', sequence => 'ATG' } ] );
+	my $dataset = group_sequence_records(
+		[ { id => '1', sequence => q(), source_counts => {} }, { id => '2', sequence => 'ATG', source_counts => {} } ]
+	);
 	is( scalar @{ $dataset->{'records'} },  1,            'Empty sequences excluded' );
 	is( $dataset->{'records'}->[0]->{'id'}, 'sequence_1', 'Group identifiers remain consecutive' );
 };
@@ -109,7 +115,8 @@ subtest 'Empty dataset' => sub {
 		{
 			distinct_sequences   => 0,
 			sequence_occurrences => 0,
-			isolate_count        => 0
+			isolate_count        => 0,
+			source_counts        => {}
 		},
 		'Empty dataset handled'
 	);
