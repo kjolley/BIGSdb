@@ -1167,4 +1167,70 @@ subtest 'Ordinary allele alignment submission unchanged' => sub {
 		'Existing allele submission structure retained'
 	);
 };
+subtest 'Custom isolate selection' => sub {
+	my $plugin = make_plugin();
+	my $q      = $plugin->{'cgi'};
+	$q->param( selection          => 'custom' );
+	$q->param( isolate_paste_list => "10\n2\n10" );
+	my $selection = $plugin->_resolve_isolate_selection( [ 1, 2, 3, 10 ] );
+	is_deeply( $selection->{'isolate_ids'}, [ 2, 10 ], 'Isolate identifiers deduplicated and numerically sorted' );
+	ok( !$selection->{'error'}, 'Valid selection accepted' );
+};
+subtest 'Inaccessible isolate selection' => sub {
+	my $plugin = make_plugin();
+	my $q      = $plugin->{'cgi'};
+	$q->param( selection          => 'custom' );
+	$q->param( isolate_paste_list => '1 999' );
+	my $selection = $plugin->_resolve_isolate_selection( [ 1, 2, 3 ] );
+	ok( $selection->{'error'}, 'Unavailable isolate rejected' );
+	is_deeply( $selection->{'isolate_ids'}, [], 'Invalid selection is not partially applied' );
+};
+subtest 'Isolate selection independent of locus' => sub {
+	my $plugin = make_plugin();
+	my $q      = $plugin->{'cgi'};
+	$q->param( selection          => 'custom' );
+	$q->param( isolate_paste_list => '1 2' );
+	$q->param( selection_locus    => 'abcZ' );
+	$q->param( locus              => 'adk' );
+	my $selection = $plugin->_resolve_isolate_selection( [ 1, 2, 3 ] );
+	is( $selection->{'mode'}, 'custom', 'Custom selection retained' );
+	is_deeply( $selection->{'isolate_ids'}, [ 1, 2 ], 'Selected isolates retained when changing locus' );
+};
+subtest 'Default isolate sequence options' => sub {
+	my $plugin = make_plugin();
+	is_deeply(
+		$plugin->_get_isolate_sequence_options,
+		{
+			source              => 'designation',
+			exclude_incompletes => 1
+		},
+		'Default sequence acquisition options'
+	);
+};
+subtest 'Explicit isolate sequence options' => sub {
+	my $plugin = make_plugin();
+	my $q      = $plugin->{'cgi'};
+	$q->param( sequence_source     => 'seqbin' );
+	$q->param( exclude_incompletes => 0 );
+	is_deeply(
+		$plugin->_get_isolate_sequence_options,
+		{
+			source              => 'seqbin',
+			exclude_incompletes => 0
+		},
+		'Explicit options retained'
+	);
+};
+subtest 'Invalid isolate sequence options' => sub {
+	my $plugin = make_plugin();
+	my $q      = $plugin->{'cgi'};
+	$q->param( sequence_source => 'invalid' );
+	ok(
+		!$plugin->_get_isolate_sequence_options,
+		'Invalid sequence source rejected'
+	);
+	$q->param( sequence_source     => 'designation' );
+	$q->param( exclude_incompletes => 2 );
+	ok( !$plugin->_get_isolate_sequence_options, 'Invalid incomplete sequence option rejected' );
+};
 done_testing;

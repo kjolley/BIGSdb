@@ -72,7 +72,7 @@ sub get_attributes {
 		module     => 'LocusExplorer',
 		url        => "$self->{'config'}->{'doclink'}/data_analysis/locus_explorer.html",
 		version    => '2.0.0',
-		dbtype     => 'sequences',
+		dbtype     => 'sequences,isolates',
 		seqdb_type => 'sequences',
 		input      => 'query',
 		section    => 'postquery,analysis',
@@ -114,37 +114,65 @@ sub requires_guid { return 1 }
 sub get_plugin_javascript {
 	my ($self) = @_;
 	my $buffer = <<'END';
+
 $(function () {
 	var $form = $('#locus_explorer_form');
-
 	if ($form.length) {
 		$('#locus').select2({
 			width: '100%',
 			dropdownAutoWidth: true
 		});
+
+		var isolateDatabase =
+			$('#le_database_type').val() === 'isolates';
+
+		var $ids = $form.find('.le_selection_ids');
+
 		var initialSelection = $('#selection').val();
-		var initialAlleles = $('#allele_paste_list').val();
+		var initialIds = $ids.val();
+
+		var initialSource =
+			$form.find('[name="sequence_source"]:checked').val();
+
+		var initialIncomplete =
+			$('#exclude_incompletes').val();
 
 		function update_selection() {
 			var selection = $('#selection').val();
 			var custom = selection === 'custom';
-		
+
+			var source =
+				$form.find('[name="sequence_source"]:checked').val();
+
+			var incomplete =
+				$('#exclude_incompletes').val();
+
 			var changed = selection !== initialSelection ||
-				(custom && $('#allele_paste_list').val() !== initialAlleles);
-		
+				(custom && $ids.val() !== initialIds) ||
+				source !== initialSource ||
+				incomplete !== initialIncomplete;
+
 			$('#custom_allele_selection').toggle(custom);
 			$('#locus_explorer_apply').toggle(changed);
 		}
-		
+
 		$('#selection').on('change', update_selection);
-		$('#allele_paste_list').on('input', update_selection);
-		
+
+		$ids.on('input', update_selection);
+
+		$form.find(
+			'[name="sequence_source"], #exclude_incompletes'
+		).on('change', update_selection);
+
 		update_selection();
 
 		$('#locus').on('change', function () {
-			$('#selection').val('all');
-			$('#allele_paste_list').val('');
-			$('#query_file,#list_file,#selection_locus').val('');
+			if (!isolateDatabase) {
+				$('#selection').val('all');
+				$ids.val('');
+				$('#query_file,#list_file,#selection_locus').val('');
+			}
+
 			$('#locus_explorer_apply').trigger('click');
 		});
 	}
@@ -403,6 +431,11 @@ sub get_html_header {
 	return $buffer;
 }
 
+sub _is_isolate_database {
+	my ($self) = @_;
+	return ( $self->{'system'}->{'dbtype'} // q() ) eq 'isolates';
+}
+
 sub run {
 	my ($self)   = @_;
 	my $q        = $self->{'cgi'};
@@ -432,33 +465,44 @@ sub run {
 		$self->print_bad_status( { message => q(Invalid locus selected.), navbar => 1 } );
 		return;
 	}
-	if ( ( $q->param('function') // q() ) eq 'siteExplorer' ) {
+	if ( $function eq 'siteExplorer' ) {
+		if ( $self->_is_isolate_database ) {
+			$self->print_bad_status(
+				{ message => q(Standalone Site Explorer is not available for isolate datasets.) } );
+			return;
+		}
 		$self->_site_explorer($locus);
 		return;
 	}
 	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
 	return if !$locus_info;
-	my $available = $self->_get_available_alleles( $locus, $locus_info );
-	my $selection = $self->_resolve_allele_selection( $locus, $available );
-	my $analyses  = $self->_get_available_analyses( $locus, $locus_info, $selection->{'allele_ids'} );
-	my $analysis  = $q->param('analysis') // 'overview';
-	if ( $q->param('apply_selection') ) {
-		$analysis = 'overview';
-	}
-	if ( !grep { $_ eq $analysis } @$analyses ) {
-		$analysis = 'overview';
-	}
 	my $context = {
 		locus        => $locus,
 		locus_info   => $locus_info,
 		display_loci => $display_loci,
-		cleaned      => $cleaned,
-		available    => $available,
-		selection    => $selection,
-		analyses     => $analyses,
-		analysis     => $analysis
+		cleaned      => $cleaned
 	};
+	if ( $self->_is_isolate_database ) {
+		$self->_run_isolate_analysis($context);
+	} else {
+		$self->_run_allele_analysis($context);
+	}
+	return;
+}
+
+sub _run_allele_analysis {
+	my ( $self, $context ) = @_;
+	my $locus      = $context->{'locus'};
+	my $locus_info = $context->{'locus_info'};
+	my $available  = $self->_get_available_alleles( $locus, $locus_info );
+	my $selection  = $self->_resolve_allele_selection( $locus, $available );
+	my $analyses   = $self->_get_available_analyses( $locus, $locus_info, $selection->{'allele_ids'} );
+	$context->{'available'} = $available;
+	$context->{'selection'} = $selection;
+	$context->{'analyses'}  = $analyses;
+	$context->{'analysis'}  = $self->_get_requested_analysis($analyses);
 	$self->_print_interface($context);
+
 	if ( $selection->{'error'} ) {
 		$self->print_bad_status( { message => $selection->{'error'} } );
 		return;
@@ -468,6 +512,168 @@ sub run {
 		return;
 	}
 	$self->_dispatch_analysis($context);
+	return;
+}
+
+sub _get_requested_analysis {
+	my ( $self, $analyses ) = @_;
+	my $q = $self->{'cgi'};
+	return 'overview' if $q->param('apply_selection');
+	my $analysis = $q->param('analysis') // 'overview';
+	return $analysis if grep { $_ eq $analysis } @$analyses;
+	return 'overview';
+}
+
+sub _get_available_isolates {
+	my ($self) = @_;
+	my $view = $self->{'system'}->{'view'};
+	return $self->{'datastore'}->run_query( "SELECT id FROM $view ORDER BY id", undef, { fetch => 'col_arrayref' } );
+}
+
+sub _resolve_isolate_selection {
+	my ( $self, $available ) = @_;
+	my $q          = $self->{'cgi'};
+	my $query_file = $q->param('query_file');
+	my $list_file  = $q->param('list_file');
+	my $paste_list = $q->param('isolate_paste_list') // q();
+	my $mode       = $q->param('selection');
+	$mode //= $query_file ? 'query' : 'all';
+	my $selection = {
+		mode        => $mode,
+		query_file  => $query_file,
+		list_file   => $list_file,
+		paste_list  => $paste_list,
+		isolate_ids => []
+	};
+
+	if ( $mode eq 'all' ) {
+		$selection->{'isolate_ids'} = $available;
+		return $selection;
+	}
+	my $requested = $self->_get_requested_isolate_ids($selection);
+	if ( !defined $requested ) {
+		$selection->{'error'} = q(The isolate selection could not be retrieved.);
+		return $selection;
+	}
+	my %available_ids = map { $_ => 1 } @$available;
+	my %seen;
+	my ( @selected, @invalid );
+	foreach my $id (@$requested) {
+		next if !length $id;
+		next if $seen{$id}++;
+		if ( $available_ids{$id} ) {
+			push @selected, $id;
+		} else {
+			push @invalid, $id;
+		}
+	}
+	if (@invalid) {
+		$selection->{'error'} = q(One or more selected isolate identifiers are invalid or unavailable.);
+		return $selection;
+	}
+	@selected = sort { $a <=> $b } @selected;
+	$selection->{'isolate_ids'} = \@selected;
+	return $selection;
+}
+
+sub _get_requested_isolate_ids {
+	my ( $self, $selection ) = @_;
+	my $mode = $selection->{'mode'};
+	if ( $mode eq 'custom' ) {
+		my @ids = split /\s+/x, $selection->{'paste_list'};
+		return \@ids;
+	}
+	if ( $mode eq 'query' ) {
+		return if !$selection->{'query_file'};
+		my $qry_ref = $self->get_query( $selection->{'query_file'} );
+		return if !$qry_ref;
+		return $self->get_ids_from_query($qry_ref);
+	}
+	return;
+}
+
+sub _get_isolate_sequence_options {
+	my ($self) = @_;
+	my $q      = $self->{'cgi'};
+	my $source = $q->param('sequence_source') // 'designation';
+	return if $source ne 'designation' && $source ne 'seqbin';
+	my $exclude = $q->param('exclude_incompletes') // 1;
+	return if $exclude !~ /\A[01]\z/x;
+	return {
+		source              => $source,
+		exclude_incompletes => 0 + $exclude
+	};
+}
+
+sub _get_available_isolate_analyses {
+	my ( $self, $context ) = @_;
+	my @analyses = ('overview');
+	return \@analyses if !$self->{'config'}->{'jobs_db'};
+	my $aligner_available = $self->{'config'}->{'muscle_path'}
+	  || $self->{'config'}->{'mafft_path'};
+	push @analyses, 'snp' if $aligner_available;
+	my $locus_info = $context->{'locus_info'};
+	if (   $locus_info->{'data_type'} eq 'DNA'
+		&& $locus_info->{'coding_sequence'} )
+	{
+		push @analyses, 'translate';
+	}
+	return \@analyses;
+}
+
+sub _run_isolate_analysis {
+	my ( $self, $context ) = @_;
+	my $available = $self->_get_available_isolates;
+	my $selection = $self->_resolve_isolate_selection($available);
+	my $options   = $self->_get_isolate_sequence_options;
+	$context->{'available'}        = $available;
+	$context->{'selection'}        = $selection;
+	$context->{'sequence_options'} = $options;
+	if (   $context->{'locus_info'}->{'data_type'} ne 'DNA'
+		&& $options )
+	{
+		$options->{'source'} = 'designation';
+	}
+	my $analyses = $self->_get_available_isolate_analyses($context);
+	$context->{'analyses'} = $analyses;
+	$context->{'analysis'} = $self->_get_requested_analysis($analyses);
+	$self->_print_interface($context);
+	if ( $selection->{'error'} ) {
+		$self->print_bad_status( { message => $selection->{'error'} } );
+		return;
+	}
+	if ( !$options ) {
+		$self->print_bad_status( { message => q(Invalid sequence acquisition options.) } );
+		return;
+	}
+	if ( !@{ $selection->{'isolate_ids'} } ) {
+		$self->print_bad_status( { message => q(No isolates selected for analysis.) } );
+		return;
+	}
+	my $dataset = $self->_get_isolate_dataset($context);
+	if ( !$dataset || $dataset->{'error'} ) {
+		$self->print_bad_status( { message => q(The isolate sequence dataset could not be retrieved.) } );
+		return;
+	}
+	$context->{'dataset'} = $dataset;
+	$self->_print_isolate_dataset_summary($dataset);
+	if ( !@{ $dataset->{'records'} } ) {
+		$self->print_bad_status( { message => q(No sequences are available for the selected locus and isolates.) } );
+		return;
+	}
+	$self->_dispatch_isolate_analysis($context);
+	return;
+}
+
+sub _dispatch_isolate_analysis {
+	my ( $self, $context ) = @_;
+	my $analysis = $context->{'analysis'};
+	return if $analysis eq 'overview';
+	$self->print_bad_status(
+		{
+			message => q(Interactive isolate alignment results are not yet available.)
+		}
+	);
 	return;
 }
 
@@ -838,6 +1044,28 @@ sub _get_overview_chart_data {
 	return \@charts;
 }
 
+sub _print_isolate_dataset_summary {
+	my ( $self, $dataset ) = @_;
+	my $counts  = $dataset->{'counts'};
+	my $sources = $counts->{'source_counts'};
+	say q(<div class="box" id="isolate_dataset_summary">);
+	say q(<h2>Sequence acquisition summary</h2>);
+	$self->_print_metrics(
+		[
+			[ 'Selected isolates',    $dataset->{'selected_isolate_count'} ],
+			[ 'Isolates represented', $counts->{'isolate_count'} ],
+			[ 'Isolates excluded',    $dataset->{'excluded_isolate_count'} ],
+			[ 'Sequence occurrences', $counts->{'sequence_occurrences'} ],
+			[ 'Distinct sequences',   $counts->{'distinct_sequences'} ],
+			[ 'Designated sequences', $sources->{'designation'} // 0 ],
+			[ 'Tagged sequences',     $sources->{'seqbin'}      // 0 ]
+		]
+	);
+	say q(<p class="comment">An isolate may contribute more than one sequence occurrence.</p>);
+	say q(</div>);
+	return;
+}
+
 sub _print_immediate_variation {
 	my ( $self, $context, $records ) = @_;
 	my $resource_id = $self->_store_local_alignment_resource( $context, $records );
@@ -1033,12 +1261,12 @@ sub _analysis_results {
 
 sub _print_completed_alignment {
 	my ( $self, $job_id, $task ) = @_;
+	return
+	  if ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences';
 	my $operation = $task->{'params'}->{'operation'} // 'align';
 	return $self->_print_completed_translation( $job_id, $task )
 	  if $operation eq 'translate';
 	return if $operation ne 'align';
-	return
-	  if ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences';
 	my $manager = $self->{'jobManager'};
 	my $records = $manager->get_job_data( $job_id, 'alignment' );
 	my $sites   = $manager->get_job_data( $job_id, 'site_stats' );
@@ -2283,6 +2511,12 @@ sub _print_interface {
 	$q->param( function => 'snp' );
 	say $q->hidden($_) foreach qw(db page name function);
 	say $q->hidden(
+		-name     => 'le_database_type',
+		-id       => 'le_database_type',
+		-value    => $self->{'system'}->{'dbtype'},
+		-override => 1
+	);
+	say $q->hidden(
 		-name     => 'selection_locus',
 		-id       => 'selection_locus',
 		-value    => $locus,
@@ -2299,10 +2533,56 @@ sub _print_interface {
 	}
 	$self->_print_selection_fields($context);
 	$self->_print_custom_selection($selection);
+	$self->_print_isolate_sequence_options($context)
+	  if $self->_is_isolate_database;
 	$self->_print_selection_actions($context);
 	$self->_print_analysis_navigation($context);
 	say $q->end_form;
 	say q(</div>);
+	return;
+}
+
+sub _print_isolate_sequence_options {
+	my ( $self, $context ) = @_;
+	my $q       = $self->{'cgi'};
+	my $options = $context->{'sequence_options'} // {
+		source              => 'designation',
+		exclude_incompletes => 1
+	};
+	if ( $context->{'locus_info'}->{'data_type'} ne 'DNA' ) {
+		say q(<p class="comment">Peptide sequences are retrieved from allele designations.</p>);
+		return;
+	}
+	say q(<div class="le_sequence_options">);
+	say q(<fieldset>);
+	say q(<legend>Sequence source preference</legend>);
+	say $q->radio_group(
+		-name   => 'sequence_source',
+		-values => [qw(designation seqbin)],
+		-labels => {
+			designation => 'Designated allele sequences',
+			seqbin      => 'Tagged sequences'
+		},
+		-default   => $options->{'source'},
+		-override  => 1,
+		-linebreak => 1
+	);
+	say q(<p class="comment">Use the alternative source if the preferred sequence source is unavailable.</p>);
+	say q(</fieldset>);
+	say q(<label class="le_incomplete_option">);
+	say q(Include incomplete tagged sequences: );
+	say $q->popup_menu(
+		-name   => 'exclude_incompletes',
+		-id     => 'exclude_incompletes',
+		-values => [ 1, 0 ],
+		-labels => {
+			1 => 'No',
+			0 => 'Yes'
+		},
+		-default  => $options->{'exclude_incompletes'},
+		-override => 1
+	);
+	say q(</label></div>);
 	return;
 }
 
@@ -2321,12 +2601,13 @@ sub _print_selection_fields {
 	);
 	say q(</div>);
 	say q(<div class="le_form_field">);
-	say q(<label for="selection">Allele selection</label>);
+	my $selection_label = $self->_is_isolate_database ? 'Isolate selection' : 'Allele selection';
+	say qq(<label for="selection">$selection_label</label>);
 	my @modes = ('all');
 	push @modes, 'query' if $selection->{'query_file'};
 	push @modes, 'custom';
 	my $labels = {
-		all    => 'All alleles',
+		all    => $self->_is_isolate_database ? 'All isolates' : 'All alleles',
 		query  => 'Query results',
 		custom => 'Custom selection'
 	};
@@ -2349,11 +2630,20 @@ sub _print_custom_selection {
 	  $selection->{'mode'} eq 'custom'
 	  ? q()
 	  : q( style="display:none");
+	my $field =
+	  $self->_is_isolate_database
+	  ? 'isolate_paste_list'
+	  : 'allele_paste_list';
+	my $label =
+	  $self->_is_isolate_database
+	  ? 'Isolate identifiers'
+	  : 'Allele identifiers';
 	say qq(<div id="custom_allele_selection" class="le_form_field"$style>);
-	say q(<label for="allele_paste_list">Allele identifiers</label>);
+	say qq(<label for="$field">$label</label>);
 	say $q->textarea(
-		-name     => 'allele_paste_list',
-		-id       => 'allele_paste_list',
+		-name     => $field,
+		-id       => $field,
+		-class    => 'le_selection_ids',
 		-default  => $selection->{'paste_list'},
 		-override => 1,
 		-rows     => 4,
@@ -2366,12 +2656,21 @@ sub _print_custom_selection {
 
 sub _print_selection_actions {
 	my ( $self, $context ) = @_;
-	my $total_count    = scalar @{ $context->{'available'} };
-	my $selected_count = scalar @{ $context->{'selection'}->{'allele_ids'} };
+	my $key =
+	  $self->_is_isolate_database
+	  ? 'isolate_ids'
+	  : 'allele_ids';
+	my $total_count = scalar @{ $context->{'available'} };
+	my $selected_count =
+	  scalar @{ $context->{'selection'}->{$key} };
+	my $unit =
+	  $self->_is_isolate_database
+	  ? 'accessible isolates'
+	  : 'defined alleles';
 	say q(<div class="le_action_bar">);
 	say q(<div class="le_selection_count">);
 	say q(<span class="fas fa-list-check" aria-hidden="true"></span> );
-	say qq(<span><strong>$selected_count</strong> of $total_count defined alleles selected.</span>);
+	say qq(<span><strong>$selected_count</strong> of $total_count $unit selected.</span>);
 	say q(</div>);
 	say q(<button type="submit" name="apply_selection" value="1" )
 	  . q(id="locus_explorer_apply" class="small_submit le_button" style="display:none">)

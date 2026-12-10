@@ -3913,6 +3913,36 @@ button.le_button.small_submit:disabled:hover {
 	cursor: progress;
 }
 
+.le_sequence_options {
+	box-sizing: border-box;
+	width: 100%;
+	max-width: var(--le-selection-width, 40em);
+	margin: 0.8em 0;
+}
+
+.le_sequence_options fieldset {
+	float: none;
+	margin: 0 0 0.8em;
+	padding: 0.7em 0.9em;
+	border: 1px solid var(--button-small-border);
+	border-radius: 4px;
+}
+
+.le_sequence_options legend {
+	font-weight: 600;
+}
+
+.le_sequence_options fieldset .comment {
+	margin-bottom: 0;
+}
+
+.le_incomplete_option {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.6em;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	.le_updating {
 		transition: none;
