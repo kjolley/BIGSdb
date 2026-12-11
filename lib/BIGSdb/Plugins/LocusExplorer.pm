@@ -289,7 +289,7 @@ $(function () {
 
 				if (Number(data.jobs_ahead) > 0) {
 					message += ' Approximately ' +
-						data.jobs_ahead + ' job(s) ahead.';
+						Number(data.jobs_ahead).toLocaleString() + ' job(s) ahead.';
 				}
 
 				$status.text(message);
@@ -633,18 +633,6 @@ sub _run_isolate_analysis {
 	return;
 }
 
-sub _dispatch_isolate_analysis {
-	my ( $self, $context ) = @_;
-	my $analysis = $context->{'analysis'};
-	return if $analysis eq 'overview';
-	$self->print_bad_status(
-		{
-			message => q(Interactive isolate alignment results are not yet available.)
-		}
-	);
-	return;
-}
-
 sub _get_selected_locus {
 	my ( $self, $display_loci ) = @_;
 	my $q         = $self->{'cgi'};
@@ -942,13 +930,23 @@ sub _print_overview_summary {
 	return;
 }
 
+sub _format_metric_value {
+	my ( $self, $value ) = @_;
+	return '-' if !defined $value;
+	if ( $value =~ /\A([+-]?[0-9]+)(\.[0-9]+)?(%)?\z/x ) {
+		my ( $integer, $fraction, $suffix ) = ( $1, $2, $3 );
+		return BIGSdb::Utils::commify($integer) . ( $fraction // q() ) . ( $suffix // q() );
+	}
+	return $value;
+}
+
 sub _print_metrics {
 	my ( $self, $metrics ) = @_;
 	say q(<div class="locus_explorer_metrics">);
 	foreach my $metric (@$metrics) {
 		my ( $label, $value ) = @$metric;
 		$label = CGI::escapeHTML($label);
-		$value = CGI::escapeHTML( $value // '-' );
+		$value = CGI::escapeHTML( $self->_format_metric_value($value) );
 		say q(<div class="locus_explorer_metric">);
 		say qq(<div class="locus_explorer_metric_label">$label</div>);
 		say qq(<div class="locus_explorer_metric_value">$value</div>);
@@ -1055,8 +1053,8 @@ sub _get_acquisition_submission {
 	my ( $self, $context ) = @_;
 	my $owner = $self->get_analysis_owner;
 	return if !$owner;
-	my $ids     = $context->{'selection'}->{'isolate_ids'};
-	my $params  = {
+	my $ids    = $context->{'selection'}->{'isolate_ids'};
+	my $params = {
 		locus            => $context->{'locus'},
 		data_type        => $context->{'locus_info'}->{'data_type'},
 		dataset_type     => 'isolate_sequences',
@@ -1511,7 +1509,8 @@ sub _print_alignment_wait {
 	say q(<div>);
 	say q(<p id="locus_alignment_status" role="status" aria-live="polite">)
 	  . q(Waiting for an available processing slot.</p>);
-	say qq(<p>$count $unit selected.</p>);
+	my $formatted_count = BIGSdb::Utils::commify($count);
+	say qq(<p>$formatted_count $unit selected.</p>);
 	say q(<p>Elapsed time: <span id="locus_alignment_elapsed">0</span> seconds.</p>);
 	say q(</div></div>);
 	say q(<p class="comment">Results will appear automatically when processing finishes. )
@@ -2245,7 +2244,8 @@ sub _print_protein_groups {
 	say q(<details class="le_details">);
 	say q(<summary>);
 	say q(<span class="fas fa-list" aria-hidden="true"></span>);
-	say qq(<span>Protein groups ($group_count)</span>);
+	my $formatted_group_count = BIGSdb::Utils::commify($group_count);
+	say qq(<span>Protein groups ($formatted_group_count)</span>);
 	say q(</summary>);
 	say q(<div class="le_details_content">);
 	say q(<p>Identical translated sequences are grouped together. )
@@ -2255,7 +2255,8 @@ sub _print_protein_groups {
 	  if $display_count > MAX_DISPLAY_PROTEIN_GROUPS;
 
 	if ( $display_count < @$groups ) {
-		say qq(<p>Showing the $display_count most highly represented groups. )
+		my $formatted_display_count = BIGSdb::Utils::commify($display_count);
+		say qq(<p>Showing the $formatted_display_count most highly represented groups. )
 		  . q(Download the complete group membership below.</p>);
 	}
 	say q(<div class="scrollable">);
@@ -2875,6 +2876,7 @@ sub _print_selection_actions {
 	  : 'allele_ids';
 	my $selected_count =
 	  scalar @{ $context->{'selection'}->{$key} };
+	my $formatted_count = BIGSdb::Utils::commify($selected_count);
 	my $unit =
 	  $self->_is_isolate_database
 	  ? 'accessible isolates'
@@ -2882,16 +2884,18 @@ sub _print_selection_actions {
 	say q(<div class="le_action_bar">);
 	say q(<div class="le_selection_count">);
 	say q(<span class="fas fa-list-check" aria-hidden="true"></span> );
+
 	if (   $self->_is_isolate_database
 		&& $context->{'selection'}->{'mode'} eq 'all' )
 	{
-		say qq(<span><strong>$selected_count</strong> current isolates selected.</span>);
+		say qq(<span><strong>$formatted_count</strong> current isolates selected.</span>);
 	} else {
 		my $total_count =
 			$self->_is_isolate_database
 		  ? $self->_get_available_isolate_count
 		  : scalar @{ $context->{'available'} };
-		say qq(<span><strong>$selected_count</strong> of $total_count $unit selected.</span>);
+		my $formatted_total = BIGSdb::Utils::commify($total_count);
+		say qq(<span><strong>$formatted_count</strong> of $formatted_total $unit selected.</span>);
 	}
 	say q(</div>);
 	say q(<button type="submit" name="apply_selection" value="1" )
@@ -2901,7 +2905,7 @@ sub _print_selection_actions {
 	if ( $self->_is_isolate_database && $selected_count ) {
 		say q(<button type="submit" name="refresh_dataset" value="1" )
 		  . q(class="small_submit le_button" )
-		  . q(title="Retrieve sequences again using the current selection and acquisition options">)
+		  . q(title="Retrieve designated allele sequences again using the current selection">)
 		  . q(<span class="fas fa-sync-alt" aria-hidden="true"></span> )
 		  . q(Refresh dataset</button>);
 	}
@@ -3326,7 +3330,8 @@ sub _site_explorer {
 	my $seq_count  = scalar @$records;
 	say q(<div class="box" id="resultstable">);
 	say qq(<h3>$cleaned position $pos</h3>);
-	say qq(<p>$seq_count alleles included in analysis.</p>);
+	my $formatted_count = BIGSdb::Utils::commify($seq_count);
+	say qq(<p>$formatted_count alleles included in analysis.</p>);
 	my ( %site, %allele );
 
 	foreach my $record (@$records) {
@@ -3499,10 +3504,11 @@ sub _codon {
 	my $cleaned = $self->clean_locus($locus);
 	say qq(<h2>$cleaned</h2>);
 	say qq(<p>ORF used: $orf</p>);
-	my $seqs      = $self->_get_selected_alleles( $locus, $allele_ids );
-	my $seq_count = scalar @$seqs;
-	my $plural    = $seq_count != 1 ? 's' : '';
-	say qq(<p>$seq_count allele$plural included in analysis.</p>);
+	my $seqs            = $self->_get_selected_alleles( $locus, $allele_ids );
+	my $seq_count       = scalar @$seqs;
+	my $plural          = $seq_count != 1 ? 's' : '';
+	my $formatted_count = BIGSdb::Utils::commify($seq_count);
+	say qq(<p>$formatted_count allele$plural included in analysis.</p>);
 	my $temp     = BIGSdb::Utils::get_random();
 	my $tempfile = "$self->{'config'}->{secure_tmp_dir}/$temp.txt";
 	my $outfile  = "$self->{'config'}->{secure_tmp_dir}/$temp.cusp";

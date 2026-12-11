@@ -1856,4 +1856,140 @@ subtest 'Acquired dataset with invalid membership rejected' => sub {
 	ok( !$plugin->_get_acquired_dataset( $job_id, $task, { membership => 1 } ),
 		'Invalid membership resource rejected' );
 };
+subtest 'Dashboard metric number formatting' => sub {
+	my $plugin = make_plugin();
+	my @cases  = (
+		[ 100000,      '100,000',    'Large integer' ],
+		[ 1234567,     '1,234,567',  'Multiple thousands separators' ],
+		[ 999,         '999',        'Small integer' ],
+		[ 1000,        '1,000',      'Thousands boundary' ],
+		[ '1234.5678', '1,234.5678', 'Fractional precision retained' ],
+		[ '1234.00',   '1,234.00',   'Trailing decimal zeros retained' ],
+		[ '51.20%',    '51.20%',     'Percentage retained' ],
+		[ '1234.50%',  '1,234.50%',  'Large percentage' ],
+		[ 0,           '0',          'Zero retained' ],
+		[ '0.00',      '0.00',       'Decimal zero retained' ],
+		[ '-1234.50',  '-1,234.50',  'Negative value' ],
+		[ '+1234',     '+1,234',     'Explicit positive sign' ],
+		[ '1,234',     '1,234',      'Already formatted value' ],
+		[ 'N/A',       'N/A',        'Non-numerical value' ],
+		[ '1234 bp',   '1234 bp',    'Arbitrary text unchanged' ],
+		[ '1.2e6',     '1.2e6',      'Scientific notation unchanged' ],
+		[ undef,       '-',          'Undefined value' ]
+	);
+	foreach my $case (@cases) {
+		my ( $input, $expected, $description ) = @$case;
+		is( $plugin->_format_metric_value($input), $expected, $description );
+	}
+};
+subtest 'Dashboard renders formatted and escaped metric values' => sub {
+	my $plugin  = make_plugin();
+	my $metrics = [
+		[ 'Selected isolates', 100000 ],
+		[ 'Mean length',       '1234.50' ],
+		[ 'GC content',        '51.20%' ],
+		[ 'Excluded isolates', 0 ],
+		[ 'Unavailable',       undef ],
+		[ '<Label>',           '<Value>' ]
+	];
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_metrics($metrics);
+	}
+	foreach my $expected ( '100,000', '1,234.50', '51.20%', '0', '-' ) {
+		like(
+			$html,
+			qr{<div\ class="locus_explorer_metric_value">\Q$expected\E</div>}x,
+			"Metric value $expected rendered"
+		);
+	}
+	like( $html, qr/&lt;Label&gt;/x, 'Metric label escaped' );
+	like( $html, qr/&lt;Value&gt;/x, 'Metric value escaped' );
+	is( $metrics->[0]->[1], 100000,    'Original integer unchanged' );
+	is( $metrics->[1]->[1], '1234.50', 'Original decimal unchanged' );
+};
+subtest 'Acquisition dashboard formats large counts' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $dataset = {
+		selected_isolate_count => 100_000,
+		excluded_isolate_count => 1_550,
+		counts                 => {
+			isolate_count        => 98_450,
+			sequence_occurrences => 98_620,
+			distinct_sequences   => 1_284
+		}
+	};
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_isolate_dataset_summary($dataset);
+	}
+	foreach my $expected ( '100,000', '1,550', '98,450', '98,620', '1,284' ) {
+		like(
+			$html,
+			qr{<div\ class="locus_explorer_metric_value">\Q$expected\E</div>}x,
+			"Acquisition count $expected formatted"
+		);
+	}
+	unlike( $html, qr/Occurrences\ from\ tags/x, 'No tag-specific metrics' );
+	is( $dataset->{'selected_isolate_count'}, 100_000, 'Dataset remains numerical' );
+};
+subtest 'Current isolate selection count formatted' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $context = {
+		selection => {
+			mode        => 'all',
+			isolate_ids => [ 1 .. 100_000 ]
+		}
+	};
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_selection_actions($context);
+	}
+	like( $html, qr{<strong>100,000</strong>\ current\ isolates\ selected}x, 'Current isolate selection formatted' );
+	like( $html, qr/Refresh\ dataset/x,                                      'Refresh action retained' );
+	is( $plugin->{'datastore'}->{'isolate_count_queries'} // 0, 0, 'No additional count query for default selection' );
+};
+subtest 'Custom isolate selection counts formatted' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'datastore'}->{'isolates'} = [ 1 .. 100_000 ];
+	my $context = {
+		selection => {
+			mode        => 'custom',
+			isolate_ids => [ 1 .. 1234 ]
+		}
+	};
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_selection_actions($context);
+	}
+	like(
+		$html,
+		qr{<strong>1,234</strong>\ of\ 100,000\ accessible\ isolates\ selected}x,
+		'Selected and accessible counts formatted'
+	);
+	is( $plugin->{'datastore'}->{'isolate_count_queries'}, 1, 'Accessible total queried once' );
+};
+subtest 'Acquisition waiting panel formats isolate count' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $html   = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		BIGSdb::Plugins::LocusExplorer::_print_alignment_wait( $plugin, 'BIGSdb_12345', 100_000, { acquisition => 1 } );
+	}
+	like(
+		$html,
+		qr/100,000\ isolates\ selected/x,
+		'Waiting panel isolate count formatted'
+	);
+	like( $html, qr/data-job-id="BIGSdb_12345"/x, 'Job identifier unchanged' );
+};
 done_testing;
