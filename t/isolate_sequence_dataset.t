@@ -57,6 +57,19 @@ use BIGSdb::IsolateSequenceDataset;
 		if ( $qry =~ /FROM\ allele_sequences/x ) {
 			return $self->_get_tag_rows($qry);
 		}
+		if ( $qry =~
+/\ASELECT\ COUNT\((?:DISTINCT\ )?v\.id\)\ FROM\ isolates\ v\ JOIN\ temp_isolate_selection\ t\ ON\ v\.id=t\.value\z/x
+		  )
+		{
+			$self->{'visibility_count_queries'}++;
+			my %available = map { $_ => 1 } @{ $self->{'isolates'} };
+			return scalar grep { $available{$_} } @{ $self->{'selected_ids'} };
+		}
+		if ( $qry eq 'SELECT DISTINCT v.id FROM isolates v JOIN temp_isolate_selection t ON v.id=t.value' ) {
+			$self->{'visibility_queries'}++;
+			my %available = map { $_ => 1 } @{ $self->{'isolates'} };
+			return [ grep { $available{$_} } @{ $self->{'selected_ids'} } ];
+		}
 		die "Unexpected query: $qry";
 	}
 

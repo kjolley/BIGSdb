@@ -90,8 +90,8 @@ sub all_isolates_visible {
 		  if !$temp_table;
 		try {
 			$self->{'db'}->do("ANALYZE $temp_table");
-			$count = $datastore->run_query(
-				"SELECT COUNT(DISTINCT id) FROM $view " . "WHERE id IN (SELECT value FROM $temp_table)" );
+			$count =
+			  $datastore->run_query("SELECT COUNT(DISTINCT v.id) FROM $view v JOIN $temp_table t ON v.id=t.value");
 		} finally {
 			$self->{'db'}->do("DROP TABLE $temp_table");
 		};
@@ -146,8 +146,7 @@ sub _get_visible_isolate_ids {
 		  if !$temp_table;
 		try {
 			$self->{'db'}->do("ANALYZE $temp_table");
-			$available =
-			  $datastore->run_query( "SELECT DISTINCT id FROM $view WHERE id IN (SELECT value FROM $temp_table)",
+			$available = $datastore->run_query( "SELECT DISTINCT v.id FROM $view v JOIN $temp_table t ON v.id=t.value",
 				undef, { fetch => 'col_arrayref' } );
 		} finally {
 			$self->{'db'}->do("DROP TABLE $temp_table");
