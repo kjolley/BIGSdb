@@ -1450,6 +1450,10 @@ subtest 'Initial page does not perform analysis' => sub {
 		like( $html, qr/locus_explorer_initial_form/x, "Initial selection form displayed for $dbtype" );
 		like( $html, qr/Select\ a\ locus\.\.\./x,      "Locus placeholder displayed for $dbtype" );
 		unlike( $html, qr/locus_explorer_form/x, "Analytical form not displayed for $dbtype" );
+		like( $html, qr/le_initial_features/x, "Introductory features displayed for $dbtype" );
+		foreach my $feature (qw(Overview Variation Translation)) {
+			like( $html, qr{<h3>\Q$feature\E</h3>}x, "$feature feature displayed for $dbtype" );
+		}
 	}
 };
 subtest 'Initial selection preserves originating query' => sub {

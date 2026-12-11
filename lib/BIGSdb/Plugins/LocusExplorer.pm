@@ -475,14 +475,18 @@ sub run {
 		return;
 	}
 	my $requested_locus = $q->param('locus');
-if ( !defined $requested_locus || !length $requested_locus ) {
-	if ( $function eq 'siteExplorer' ) {
-		$self->print_bad_status( { message => q(No locus selected.), navbar => 1 } );
+	if ( !defined $requested_locus || !length $requested_locus ) {
+		if ( $function eq 'siteExplorer' ) {
+			$self->print_bad_status( { message => q(No locus selected.), navbar => 1 } );
+			return;
+		}
+		say q(<p class="le_intro">Explore sequence diversity, molecular characteristics )
+		  . q(and functional variation at individual loci.</p>);
+		$self->_print_initial_locus_selection( $display_loci, $cleaned );
+		$self->_print_initial_features;
+		return;
 		return;
 	}
-	$self->_print_initial_locus_selection( $display_loci, $cleaned );
-	return;
-}
 	my $locus = $self->_get_selected_locus($display_loci);
 	if ( !defined $locus ) {
 		$self->print_bad_status( { message => q(Invalid locus selected.), navbar => 1 } );
@@ -2521,6 +2525,42 @@ sub _write_analysis_fasta {
 	return 1;
 }
 
+sub _print_initial_features {
+	my ($self) = @_;
+	my @features = (
+		{
+			title       => 'Overview',
+			icon        => 'fa-chart-column',
+			description => 'Explore sequence lengths, composition, diversity and dataset characteristics.'
+		},
+		{
+			title       => 'Variation',
+			icon        => 'fa-align-left',
+			description => 'Identify polymorphic sites and conserved regions, examine sequence diversity '
+			  . 'and explore individual residues.'
+		},
+		{
+			title       => 'Translation',
+			icon        => 'fa-dna',
+			description => 'Investigate protein diversity, amino acid variation and synonymous codon usage.'
+		}
+	);
+	say q(<div class="box le_initial_features">);
+	say q(<h2>Explore your sequences</h2>);
+	say q(<div class="le_feature_grid">);
+	foreach my $feature (@features) {
+		say q(<div class="le_feature">);
+		say qq(<span class="fas $feature->{'icon'} le_feature_icon" aria-hidden="true"></span>);
+		say qq(<h3>$feature->{'title'}</h3>);
+		say qq(<p>$feature->{'description'}</p>);
+		say q(</div>);
+	}
+	say q(</div>);
+	say q(<p class="comment">Available analyses depend on the selected locus and database configuration.</p>);
+	say q(</div>);
+	return;
+}
+
 sub _print_initial_locus_selection {
 	my ( $self, $display_loci, $cleaned ) = @_;
 	my $q = $self->{'cgi'};
@@ -2528,16 +2568,14 @@ sub _print_initial_locus_selection {
 	say $q->start_form( -id => 'locus_explorer_initial_form' );
 	$q->param( function => 'snp' );
 	say $q->hidden($_) foreach qw(db page name function);
-
 	foreach my $field (
 		qw(query_file list_file selection isolate_paste_list
-		  allele_paste_list sequence_source exclude_incompletes)
+		allele_paste_list sequence_source exclude_incompletes)
 	  )
 	{
 		say $q->hidden($field) if defined scalar $q->param($field);
 	}
 	say $q->hidden('allele_ids') if defined scalar $q->param('allele_ids');
-
 	say q(<div class="le_form_grid">);
 	say q(<div class="le_form_field">);
 	say q(<label for="locus">Locus</label>);

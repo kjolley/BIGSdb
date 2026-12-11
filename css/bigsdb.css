@@ -3943,6 +3943,44 @@ button.le_button.small_submit:disabled:hover {
 	gap: 0.6em;
 }
 
+.le_intro {
+	font-size: 1.1em;
+	line-height: 1.6;
+	max-width: 65em;
+}
+
+.le_feature_grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 15em), 1fr));
+	gap: 1em;
+	margin: 1em 0;
+}
+
+.le_feature {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	padding: 1.5em;
+	border: 1px solid var(--selects-border);
+	border-radius: 6px;
+	background: var(--bg-page);
+}
+
+.le_feature_icon {
+	font-size: 2.8em;
+	opacity: 0.75;
+	margin-bottom: 0.4em;
+}
+
+.le_feature h3 {
+	margin: 0 0 0.5em;
+}
+
+.le_feature p {
+	margin: 0;
+	line-height: 1.6;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	.le_updating {
 		transition: none;
