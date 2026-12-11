@@ -2297,7 +2297,57 @@ subtest 'Isolate alignment polling avoids visibility query' => sub {
 	is( $plugin->{'datastore'}->{'visibility_count_queries'} // 0,
 		0, 'No isolate visibility query during status polling' );
 };
-subtest 'Weighted isolate variation chart data' => sub {
+subtest 'Weighted isolate variation landscape data' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $records = [
+		{ id => 'sequence_1', sequence => 'AAAA', weight => 9 },
+		{ id => 'sequence_2', sequence => 'GAAA', weight => 1 }
+	];
+	my $sites = get_site_stats( $records, { data_type => 'DNA' } );
+	my $data  = $plugin->_get_variation_landscape_data(
+		'test_locus',
+		$sites,
+		{
+			data_type       => 'DNA',
+			isolate_dataset => 1,
+			weighting       => 'occurrences'
+		}
+	);
+	is( $data->{'dbtype'},    'isolates',    'Isolate database type retained' );
+	is( $data->{'data_type'}, 'DNA',         'Nucleotide data type retained' );
+	is( $data->{'weighting'}, 'occurrences', 'Occurrence weighting retained' );
+	ok( !$data->{'inspection_enabled'}, 'Membership inspection disabled' );
+	ok( !exists $data->{'resource'},    'No inspection resource exposed' );
+	is( $data->{'sites'}->[0]->{'sequence_count'}, 10, 'Weighted sequence count retained' );
+	is_deeply( $data->{'sites'}->[0]->{'counts'}, { A => 9, G => 1 }, 'Weighted residue counts retained' );
+	is( $data->{'sites'}->[0]->{'entropy'},   $sites->[0]->{'entropy'},   'Weighted entropy retained' );
+	is( $data->{'sites'}->[0]->{'diversity'}, $sites->[0]->{'diversity'}, 'Weighted diversity retained' );
+	ok( !exists $data->{'unique_sites'}, 'No protein weighting dataset introduced' );
+};
+subtest 'Distinct sequence isolate variation landscape' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $sites  = get_site_stats(
+		[
+			{ id => 'sequence_1', sequence => 'AAAA', weight => 1 },
+			{ id => 'sequence_2', sequence => 'GAAA', weight => 1 }
+		],
+		{ data_type => 'DNA' }
+	);
+	my $data = $plugin->_get_variation_landscape_data(
+		'test_locus',
+		$sites,
+		{
+			data_type       => 'DNA',
+			isolate_dataset => 1,
+			weighting       => 'distinct_sequences'
+		}
+	);
+	is( $data->{'weighting'},                      'distinct_sequences', 'Distinct sequence weighting retained' );
+	is( $data->{'sites'}->[0]->{'sequence_count'}, 2,                    'Two equally weighted sequences' );
+	is_deeply( $data->{'sites'}->[0]->{'counts'}, { A => 1, G => 1 }, 'Distinct sequence residue counts retained' );
+	is( $data->{'sites'}->[0]->{'entropy'}, 1, 'Expected entropy for two equally frequent residues' );
+};
+subtest 'Isolate variation landscape renders supported controls' => sub {
 	my $plugin = make_versioned_isolate_plugin();
 	my $sites  = get_site_stats(
 		[
@@ -2306,24 +2356,128 @@ subtest 'Weighted isolate variation chart data' => sub {
 		],
 		{ data_type => 'DNA' }
 	);
-	my $charts = $plugin->_get_isolate_variation_chart_data( $sites, 'DNA' );
-	my %charts = map { $_->{'id'} => $_ } @$charts;
-	is( scalar @$charts, 6, 'Six nucleotide variation metrics' );
-	is(
-		$charts{'isolate_variation_entropy'}->{'data'}->[0]->{'value'},
-		$sites->[0]->{'entropy'},
-		'Weighted entropy retained'
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_variation_landscape(
+			'test_locus',
+			$sites,
+			{
+				data_type       => 'DNA',
+				isolate_dataset => 1,
+				weighting       => 'occurrences'
+			}
+		);
+	}
+	foreach my $class (
+		qw(variation_chart variation_metric variation_window
+		variation_map variation_site_stats variation_site_counts
+		variation_region_finder variation_region_download)
+	  )
+	{
+		like( $html, qr/\Q$class\E/x, "$class rendered" );
+	}
+	unlike( $html, qr/variation_sequence_explorer/x, 'Sequence Explorer not rendered' );
+	unlike( $html, qr/variation_inspection_copy/x,   'Membership copy control not rendered' );
+	like( $html, qr/weighted\ by\ allele\ designation\ occurrences/x, 'Weighting description displayed' );
+	my ($json) = $html =~ m{<script\ type="application/json"\ class="variation_data">(.*?)</script>}sx;
+	ok( defined $json, 'Landscape JSON rendered' );
+	my $data = decode_json($json);
+	is( $data->{'weighting'}, 'occurrences', 'JSON weighting retained' );
+	ok( !$data->{'inspection_enabled'}, 'JSON inspection disabled' );
+	ok( !exists $data->{'resource'},    'No inspection resource in JSON' );
+};
+subtest 'Peptide isolate variation landscape' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $sites  = get_site_stats(
+		[
+			{ id => 'sequence_1', sequence => 'MKA', weight => 9 },
+			{ id => 'sequence_2', sequence => 'MK*', weight => 1 }
+		],
+		{ data_type => 'peptide' }
 	);
-	is(
-		$charts{'isolate_variation_diversity'}->{'data'}->[0]->{'value'},
-		$sites->[0]->{'diversity'},
-		'Weighted diversity retained'
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_variation_landscape(
+			'test_locus',
+			$sites,
+			{
+				data_type       => 'peptide',
+				isolate_dataset => 1,
+				weighting       => 'occurrences'
+			}
+		);
+	}
+	like( $html, qr/value="stop_proportion"/x, 'Stop proportion metric available' );
+	like( $html, qr/variation_region_finder/x, 'Peptide region finder available' );
+	unlike( $html, qr/variation_sequence_explorer/x, 'Peptide Sequence Explorer remains disabled' );
+};
+subtest 'Sequence definition landscape retains inspection resource' => sub {
+	my $plugin = make_plugin();
+	my $sites  = get_site_stats( [ { id => '1', sequence => 'AAAA' }, { id => '2', sequence => 'GAAA' } ],
+		{ data_type => 'DNA' } );
+	my $data = $plugin->_get_variation_landscape_data(
+		'test_locus',
+		$sites,
+		{
+			data_type => 'DNA',
+			job_id    => 'BIGSdb_12345'
+		}
 	);
-	is(
-		$charts{'isolate_variation_coverage'}->{'data'}->[0]->{'label'},
-		'1',
-		'Alignment position retained'
-	);
-	ok( !exists $charts{'isolate_variation_stop_proportion'}, 'No stop proportion chart for DNA' );
+	is( $data->{'resource'}->{'job_id'}, 'BIGSdb_12345', 'Existing inspection resource retained' );
+	ok( !exists $data->{'inspection_enabled'}, 'No new inspection restriction for sequence definitions' );
+	ok( !exists $data->{'weighting'},          'Existing sequence definition weighting contract unchanged' );
+};
+subtest 'Completed isolate alignment renders interactive Variation' => sub {
+	my ( $plugin, $alignment_id ) = make_acquired_alignment_plugin();
+	my $manager = $plugin->{'jobManager'};
+	my $records = [
+		{ id => 'sequence_1', sequence => 'AAAA', weight => 9 },
+		{ id => 'sequence_2', sequence => 'GAAA', weight => 1 }
+	];
+	$manager->{'data'}->{$alignment_id}->{'site_stats'} =
+	  get_site_stats( $records, { data_type => 'DNA' } );
+	$manager->{'data'}->{$alignment_id}->{'unique_site_stats'} =
+	  get_site_stats( [ map { +{ %$_, weight => 1 } } @$records ], { data_type => 'DNA' } );
+	my $task = $plugin->_get_authorised_alignment_job($alignment_id);
+	ok( $task, 'Alignment authorised' );
+	foreach my $weighting (qw(occurrences distinct_sequences)) {
+		$plugin->{'cgi'}->param( weighting => $weighting );
+		my $html = q();
+		my $success;
+		{
+			no warnings 'redefine';
+			local *BIGSdb::Plugins::LocusExplorer::_print_isolate_variation_downloads = sub {
+				return;
+			};
+			local *MockAsyncJobManager::get_job_data = sub {
+				my ( $self, $id, $key ) = @_;
+				die "Unexpected resource decoding: $key"
+				  if $key eq 'membership' || $key eq 'alignment';
+				return $self->{'data'}->{$id}->{$key};
+			};
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$success = $plugin->_print_completed_isolate_alignment( $alignment_id, $task );
+		}
+		ok( $success, "Variation rendered for $weighting" );
+		like( $html, qr/locus_variation_landscape/x, "Interactive landscape rendered for $weighting" );
+		unlike(
+			$html,
+			qr/isolate_variation_entropy/x,
+			'Interim chart no longer rendered'
+		);
+		my ($json) = $html =~ m{<script\ type="application/json"\ class="variation_data">(.*?)</script>}sx;
+		my $data = decode_json($json);
+		is( $data->{'weighting'}, $weighting, 'Correct weighting transmitted' );
+		is(
+			$data->{'sites'}->[0]->{'sequence_count'},
+			$weighting eq 'occurrences' ? 10 : 2,
+			'Correct weighted site statistics transmitted'
+		);
+	}
 };
 done_testing;

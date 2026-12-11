@@ -1587,7 +1587,15 @@ sub _print_completed_isolate_alignment {
 			weighting       => $weighting
 		}
 	);
-	$self->_print_isolate_variation_charts( $sites, $params->{'data_type'} );
+	$self->_print_variation_landscape(
+		$params->{'locus'},
+		$sites,
+		{
+			data_type       => $params->{'data_type'},
+			isolate_dataset => 1,
+			weighting       => $weighting
+		}
+	);
 	$self->_print_isolate_variation_downloads( $sites, $weighting );
 	return 1;
 }
@@ -1821,6 +1829,11 @@ sub _get_variation_landscape_data {
 		resource  => $resource,
 		script    => $self->{'system'}->{'script_name'}
 	};
+	if ( $options->{'isolate_dataset'} ) {
+		$data->{'weighting'}          = $options->{'weighting'} // 'occurrences';
+		$data->{'inspection_enabled'} = JSON::false;
+		delete $data->{'resource'};
+	}
 	if ( defined $options->{'unique_sites'} ) {
 		$data->{'unique_sites'} =
 		  $self->_get_landscape_site_data( $options->{'unique_sites'} );
@@ -1922,6 +1935,13 @@ sub _print_variation_landscape {
 	} else {
 		say q(<h3>Variation landscape</h3>);
 	}
+	if ( $options->{'isolate_dataset'} ) {
+		my $description =
+		  $options->{'weighting'} eq 'distinct_sequences'
+		  ? 'Each distinct sequence contributes equally.'
+		  : 'Residue frequencies are weighted by allele designation occurrences.';
+		say qq(<p class="comment">$description</p>);
+	}
 	say q(<div class="locus_variation_controls">);
 	say q(<label>Metric <select class="variation_metric">);
 	say q(<option value="entropy">Shannon entropy</option>);
@@ -1946,8 +1966,10 @@ sub _print_variation_landscape {
 	  . q(All coordinates refer to alignment positions.</p>);
 	$self->_print_residue_map_controls($length);
 	$self->_print_selected_site_panel;
-	$self->_print_sequence_explorer($length);
-	$self->_print_site_membership_panel;
+	if ( !$options->{'isolate_dataset'} ) {
+		$self->_print_sequence_explorer($length);
+		$self->_print_site_membership_panel;
+	}
 	$self->_print_region_finder( $length, $options->{'data_type'} );
 	say qq(<script type="application/json" class="variation_data">$json</script>);
 	say q(</div>);
@@ -2825,42 +2847,6 @@ sub _print_overview_downloads {
 	say q(<div class="grid scrollable">);
 	say $_ foreach @buffer;
 	say q(</div><div style="clear:both"></div></div>);
-	return;
-}
-
-sub _get_isolate_variation_chart_data {
-	my ( $self, $sites, $data_type ) = @_;
-	my @metrics = (
-		[ 'entropy',              'Shannon entropy',      'Entropy (bits)' ],
-		[ 'diversity',            'Pairwise diversity',   'Diversity' ],
-		[ 'conservation',         'Conservation',         'Proportion' ],
-		[ 'coverage',             'Coverage',             'Proportion' ],
-		[ 'gap_proportion',       'Gap proportion',       'Proportion' ],
-		[ 'ambiguous_proportion', 'Ambiguous proportion', 'Proportion' ]
-	);
-	push @metrics, [ 'stop_proportion', 'Stop proportion', 'Proportion' ]
-	  if $data_type eq 'peptide';
-	my @charts;
-	foreach my $metric (@metrics) {
-		my ( $key, $title, $label ) = @$metric;
-		my @data = map { { label => "$_->{'position'}", value => $_->{$key} } } @$sites;
-		push @charts,
-		  {
-			id      => "isolate_variation_$key",
-			title   => $title,
-			x_label => 'Alignment position',
-			y_label => $label,
-			type    => 'line',
-			data    => \@data
-		  };
-	}
-	return \@charts;
-}
-
-sub _print_isolate_variation_charts {
-	my ( $self, $sites, $data_type ) = @_;
-	my $charts = $self->_get_isolate_variation_chart_data( $sites, $data_type );
-	$self->_print_overview_charts($charts);
 	return;
 }
 

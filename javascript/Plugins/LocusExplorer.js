@@ -457,14 +457,38 @@ var BIGSdbLocusExplorer = (function() {
         });
     };
 
-
     Landscape.prototype.canInspect = function() {
         const resource = this.data.resource;
 
         return Boolean(
+            this.data.inspection_enabled !== false &&
             resource &&
             (resource.job_id || resource.resource_id)
         );
+    };
+
+    Landscape.prototype.getWeightingLabel = function() {
+        if (this.data.dbtype === 'isolates') {
+            return this.data.weighting === 'distinct_sequences'
+                ? 'Distinct sequences'
+                : 'Allele occurrences';
+        }
+
+        return this.weighting === 'proteins'
+            ? 'Distinct proteins'
+            : 'Allele definitions';
+    };
+
+    Landscape.prototype.getWeightingIdentifier = function() {
+        if (this.data.dbtype === 'isolates') {
+            return this.data.weighting === 'distinct_sequences'
+                ? 'distinct_sequences'
+                : 'occurrences';
+        }
+
+        return this.weighting === 'proteins'
+            ? 'distinct_proteins'
+            : 'allele_definitions';
     };
 
     Landscape.prototype.requestInspection = function(functionName, parameters) {
@@ -854,9 +878,7 @@ var BIGSdbLocusExplorer = (function() {
         ];
 
         const rows = [headings.join('\t')];
-        const weighting = this.weighting === 'proteins'
-            ? 'distinct_proteins'
-            : 'allele_definitions';
+        const weighting = this.getWeightingIdentifier();
         this.regions.forEach(function(region) {
             rows.push([
                 options.type,
@@ -1510,7 +1532,7 @@ var BIGSdbLocusExplorer = (function() {
                 });
 
                 rect.appendChild(svgElement('title', {},
-                    residue + ': ' + count + ' (' +
+                    residue + ': ' + count.toLocaleString() + ' (' +
                     format(proportion * 100, 2) + '%)'
                 ));
 
@@ -1588,13 +1610,11 @@ var BIGSdbLocusExplorer = (function() {
         ).empty();
 
         const items = [[
-            this.weighting === 'proteins'
-                ? 'Distinct proteins'
-                : 'Allele definitions',
-            site.sequence_count
+            this.getWeightingLabel(),
+            site.sequence_count.toLocaleString()
         ],
         ['Consensus', site.consensus || '\u2014'],
-        ['Valid residues', site.valid_count],
+        ['Valid residues', site.valid_count.toLocaleString()],
         ['Entropy (bits)', format(site.entropy, 3)],
         ['Conservation', percentage(site.conservation)],
         ['Pairwise diversity', format(site.diversity, 3)],
@@ -1663,7 +1683,7 @@ var BIGSdbLocusExplorer = (function() {
             $('<span>', {
                 class: 'variation_count_value'
             }).text(
-                count + ' (' +
+                count.toLocaleString() + ' (' +
                 format(proportion * 100, 2) + '%)'
             ).appendTo($row);
             if (self.canInspect()) {
@@ -3175,7 +3195,9 @@ var BIGSdbLocusExplorer = (function() {
             }).text(
                 item[1] === null || item[1] === undefined
                     ? '-'
-                    : item[1]
+                    : typeof item[1] === 'number'
+                        ? item[1].toLocaleString()
+                        : item[1]
             ).appendTo($item);
 
             $summary.append($item);
