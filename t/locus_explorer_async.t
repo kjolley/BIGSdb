@@ -82,6 +82,11 @@ Log::Log4perl->easy_init($OFF);
 			$self->{'current_isolate_queries'}++;
 			return $self->{'current_isolates'} // [];
 		}
+		if ( $qry =~ /\ASELECT\ COUNT\(DISTINCT\ id\)\ FROM\ isolates\ WHERE\ id\ IN\ \(\?/x ) {
+			$self->{'visibility_count_queries'}++;
+			my %available = map { $_ => 1 } @{ $self->{'isolates'} // [] };
+			return scalar grep { $available{$_} } @$values;
+		}
 		if ( $qry =~ /\ASELECT\ COUNT\(DISTINCT\ id\)\ FROM\ isolates\z/x ) {
 			$self->{'isolate_count_queries'}++;
 			return scalar @{ $self->{'isolates'} // [] };
@@ -1645,9 +1650,10 @@ subtest 'Completed acquisition metadata retrieved' => sub {
 	my $task     = $plugin->_get_authorised_acquisition_job($job_id);
 	my $metadata = $plugin->_get_acquisition_metadata( $job_id, $task );
 	ok( $metadata, 'Completed dataset metadata available' );
-	is( $metadata->{'selected_isolate_count'},          3, 'Original selection count retained' );
-	is( $metadata->{'excluded_isolate_count'},          1, 'Excluded isolate count retained' );
-	is( $plugin->{'datastore'}->{'visibility_queries'}, 1, 'Complete selection validated before results returned' );
+	is( $metadata->{'selected_isolate_count'},                3, 'Original selection count retained' );
+	is( $metadata->{'excluded_isolate_count'},                1, 'Excluded isolate count retained' );
+	is( $plugin->{'datastore'}->{'visibility_count_queries'}, 1, 'Complete selection validated using scalar count' );
+	is( $plugin->{'datastore'}->{'visibility_queries'} // 0,  0, 'No isolate identifier list retrieved' );
 };
 subtest 'Completed acquisition rejected after visibility changes' => sub {
 	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');

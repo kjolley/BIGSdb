@@ -485,7 +485,6 @@ sub run {
 		$self->_print_initial_locus_selection( $display_loci, $cleaned );
 		$self->_print_initial_features;
 		return;
-		return;
 	}
 	my $locus = $self->_get_selected_locus($display_loci);
 	if ( !defined $locus ) {
@@ -671,22 +670,7 @@ sub _run_isolate_analysis {
 		$self->print_bad_status( { message => q(No isolates selected for analysis.) } );
 		return;
 	}
-	if ( $self->{'config'}->{'jobs_db'} && $self->{'jobManager'} ) {
-		$self->_start_acquisition($context);
-		return;
-	}
-	my $dataset = $self->_get_isolate_dataset($context);
-	if ( !$dataset || $dataset->{'error'} ) {
-		$self->print_bad_status( { message => q(The isolate sequence dataset could not be retrieved.) } );
-		return;
-	}
-	$context->{'dataset'} = $dataset;
-	$self->_print_isolate_dataset_summary($dataset);
-	if ( !@{ $dataset->{'records'} } ) {
-		$self->print_bad_status( { message => q(No sequences are available for the selected locus and isolates.) } );
-		return;
-	}
-	$self->_dispatch_isolate_analysis($context);
+	$self->_start_acquisition($context);
 	return;
 }
 
@@ -1340,10 +1324,8 @@ sub _get_acquisition_metadata {
 	return if ref $ids ne 'ARRAY' || !@$ids;
 	return
 	  if sha256_hex( join ',', @$ids ) ne ( $params->{'selection_digest'} // q() );
-	my $provider  = $self->_get_isolate_dataset_provider;
-	my $validated = $provider->validate_isolate_ids($ids);
-	return if @{ $validated->{'invalid'} };
-	return if @{ $validated->{'valid'} } != @$ids;
+	my $provider = $self->_get_isolate_dataset_provider;
+	return if !$provider->all_isolates_visible($ids);
 	my $metadata = $manager->get_job_data( $job_id, 'dataset_metadata' );
 	return if ref $metadata ne 'HASH';
 	return if ( $metadata->{'version'}      // q() ) ne '1';
@@ -4212,16 +4194,6 @@ sub _get_isolate_dataset_provider {
 			contigManager => $self->{'contigManager'},
 			view          => $self->{'system'}->{'view'}
 		}
-	);
-}
-
-sub _get_isolate_dataset {
-	my ( $self, $context ) = @_;
-	my $provider = $self->_get_isolate_dataset_provider;
-	return $provider->get_dataset(
-		$context->{'locus'},
-		$context->{'selection'}->{'isolate_ids'},
-		$context->{'sequence_options'}
 	);
 }
 

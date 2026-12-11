@@ -68,6 +68,38 @@ sub get_dataset {
 	return $dataset;
 }
 
+sub all_isolates_visible {
+	my ( $self, $isolate_ids ) = @_;
+	return 0 if ref $isolate_ids ne 'ARRAY' || !@$isolate_ids;
+	my %seen;
+	foreach my $id (@$isolate_ids) {
+		return 0 if !defined $id;
+		return 0 if $id !~ /\A[1-9][0-9]{0,9}\z/x || $id > 2_147_483_647;
+		return 0 if $seen{$id}++;
+	}
+	my $datastore = $self->{'datastore'};
+	my $view      = $self->{'view'};
+	my $count;
+	if ( @$isolate_ids < TEMP_TABLE_THRESHOLD ) {
+		my $placeholders = join ',', ('?') x @$isolate_ids;
+		$count =
+		  $datastore->run_query( "SELECT COUNT(DISTINCT id) FROM $view WHERE id IN ($placeholders)", $isolate_ids );
+	} else {
+		my $temp_table = $datastore->create_temp_list_table_from_array( 'integer', $isolate_ids );
+		BIGSdb::Exception::Database::Connection->throw('Cannot create isolate selection table')
+		  if !$temp_table;
+		try {
+			$self->{'db'}->do("ANALYZE $temp_table");
+			$count = $datastore->run_query(
+				"SELECT COUNT(DISTINCT id) FROM $view " . "WHERE id IN (SELECT value FROM $temp_table)" );
+		} finally {
+			$self->{'db'}->do("DROP TABLE $temp_table");
+		};
+	}
+	return 0 if !defined $count;
+	return $count == @$isolate_ids ? 1 : 0;
+}
+
 sub validate_isolate_ids {
 	my ( $self, $isolate_ids ) = @_;
 	my %seen;

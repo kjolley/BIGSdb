@@ -20,6 +20,19 @@ use BIGSdb::IsolateSequenceDataset;
 
 	sub run_query {
 		my ( $self, $qry, $values ) = @_;
+		if ( $qry =~ /\ASELECT\ COUNT\(DISTINCT\ id\)\ FROM\ isolates\ WHERE\ id\ IN\ /x ) {
+			$self->{'visibility_count_queries'}++;
+			my $ids;
+			if ( $qry =~ /IN\ \(\?/x ) {
+				$ids = $values;
+			} elsif ( $qry =~ /IN\ \(SELECT\ value\ FROM\ temp_isolate_selection\)/x ) {
+				$ids = $self->{'selected_ids'};
+			} else {
+				die "Unexpected visibility count query: $qry";
+			}
+			my %available = map { $_ => 1 } @{ $self->{'isolates'} };
+			return scalar grep { $available{$_} } @$ids;
+		}
 		if ( $qry =~ /\ASELECT\ DISTINCT\ id\ FROM\ isolates\ WHERE\ id\ IN\ /x ) {
 			$self->{'visibility_queries'}++;
 			my $ids;
@@ -383,5 +396,40 @@ subtest 'Large selection validation and acquisition' => sub {
 	is( $datastore->{'analyze_calls'},        2,    'Both temporary tables analysed' );
 	is( $datastore->{'drop_calls'},           2,    'Both temporary tables removed' );
 	ok( !exists $datastore->{'selected_ids'}, 'No temporary selection remains' );
+};
+subtest 'Boolean isolate visibility validation' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	ok( $provider->all_isolates_visible( [ 1,  2 ] ),   'All selected isolates visible' );
+	ok( !$provider->all_isolates_visible( [ 1, 999 ] ), 'Unavailable isolate rejected' );
+	is( $datastore->{'visibility_count_queries'}, 2, 'Scalar count queries used' );
+	is( $datastore->{'visibility_queries'} // 0,  0, 'No identifier lists retrieved' );
+};
+subtest 'Invalid persisted isolate selections rejected' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	foreach my $ids ( undef, [], [ 1, 1 ], [ 1, undef ], [ 1, 'abc' ], [ 1, '01' ], [ 1, '2147483648' ] ) {
+		ok( !$provider->all_isolates_visible($ids), 'Invalid persisted selection rejected' );
+	}
+	is( $datastore->{'visibility_count_queries'} // 0, 0, 'No database queries for invalid selections' );
+};
+subtest 'Large selection Boolean visibility validation' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'isolates'} = [ 1 .. 100_000 ];
+	ok( $provider->all_isolates_visible( [ 1 .. 100_000 ] ), 'Large selection fully accessible' );
+	is( $datastore->{'visibility_count_queries'}, 1, 'Single scalar count query' );
+	is( $datastore->{'visibility_queries'} // 0,  0, 'No identifier list retrieved' );
+	is( $datastore->{'temp_table_calls'},         1, 'Temporary table created' );
+	is( $datastore->{'analyze_calls'},            1, 'Temporary table analysed' );
+	is( $datastore->{'drop_calls'},               1, 'Temporary table removed' );
+	ok( !exists $datastore->{'selected_ids'}, 'No temporary selection remains' );
+};
+subtest 'Large selection with inaccessible isolate' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'isolates'} = [ 1 .. 99_999 ];
+	ok(
+		!$provider->all_isolates_visible( [ 1 .. 100_000 ] ),
+		'Single inaccessible isolate invalidates large selection'
+	);
+	is( $datastore->{'visibility_count_queries'}, 1, 'Single scalar count query' );
+	is( $datastore->{'drop_calls'},               1, 'Temporary table removed' );
 };
 done_testing;
