@@ -71,14 +71,7 @@ sub _run_acquisition_job {
 	$self->_validate_acquisition_request( $params, $ids );
 	my $provider = $self->_get_dataset_provider;
 	$manager->update_job_status( $job_id, { stage => 'Retrieving isolate sequences' } );
-	my $dataset = $provider->get_dataset(
-		$params->{'locus'},
-		$ids,
-		{
-			source              => $params->{'source'},
-			exclude_incompletes => $params->{'exclude_incompletes'}
-		}
-	);
+	my $dataset = $provider->get_dataset( $params->{'locus'}, $ids );
 	BIGSdb::Exception::Plugin->throw('Cannot acquire isolate sequence dataset.')
 	  if !$dataset || $dataset->{'error'};
 	$manager->update_job_status( $job_id, { stage => 'Saving acquired dataset' } );
@@ -97,10 +90,9 @@ sub _get_dataset_provider {
 	my ($self) = @_;
 	return BIGSdb::IsolateSequenceDataset->new(
 		{
-			db            => $self->{'db'},
-			datastore     => $self->{'datastore'},
-			contigManager => $self->{'contigManager'},
-			view          => $self->{'system'}->{'view'}
+			db        => $self->{'db'},
+			datastore => $self->{'datastore'},
+			view      => $self->{'system'}->{'view'}
 		}
 	);
 }
@@ -109,14 +101,12 @@ sub _validate_acquisition_request {
 	my ( $self, $params, $ids ) = @_;
 	BIGSdb::Exception::Plugin->throw('Invalid database type.')
 	  if ( $self->{'system'}->{'dbtype'} // q() ) ne 'isolates';
+	BIGSdb::Exception::Plugin->throw('Invalid dataset type.')
+	  if ( $params->{'dataset_type'} // q() ) ne 'isolate_sequences';
+	BIGSdb::Exception::Plugin->throw('Unsupported dataset version.')
+	  if ( $params->{'dataset_version'} // q() ) ne '2';
 	BIGSdb::Exception::Plugin->throw('Invalid isolate selection.')
 	  if ref $ids ne 'ARRAY' || !@$ids;
-	my $source = $params->{'source'} // q();
-	BIGSdb::Exception::Plugin->throw('Invalid sequence source.')
-	  if $source ne 'designation' && $source ne 'seqbin';
-	my $exclude = $params->{'exclude_incompletes'} // q();
-	BIGSdb::Exception::Plugin->throw('Invalid incomplete sequence option.')
-	  if $exclude !~ /\A[01]\z/x;
 	my $locus = $params->{'locus'};
 	BIGSdb::Exception::Plugin->throw('No locus selected.')
 	  if !defined $locus || !length $locus;
@@ -141,22 +131,19 @@ sub _validate_acquisition_request {
 	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
 	BIGSdb::Exception::Plugin->throw('Selected locus is unavailable.')
 	  if !$locus_info;
-	BIGSdb::Exception::Plugin->throw('Invalid peptide sequence source.')
-	  if $locus_info->{'data_type'} ne 'DNA' && $source ne 'designation';
-	BIGSdb::Exception::Plugin->throw('Contig manager is unavailable.')
-	  if $locus_info->{'data_type'} eq 'DNA' && !$self->{'contigManager'};
+	BIGSdb::Exception::Plugin->throw('Locus data type has changed.')
+	  if ( $params->{'data_type'} // q() ) ne $locus_info->{'data_type'};
 	return;
 }
 
 sub _get_dataset_metadata {
 	my ( $self, $dataset ) = @_;
 	return {
-		version                => 1,
+		version                => 2,
 		dataset_type           => 'isolate_sequences',
 		locus                  => $dataset->{'locus'},
 		data_type              => $dataset->{'data_type'},
 		counts                 => $dataset->{'counts'},
-		options                => $dataset->{'options'},
 		selected_isolate_count => $dataset->{'selected_isolate_count'},
 		excluded_isolate_count => $dataset->{'excluded_isolate_count'}
 	};

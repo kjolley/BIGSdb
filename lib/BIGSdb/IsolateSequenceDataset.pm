@@ -24,34 +24,29 @@ use Log::Log4perl qw(get_logger);
 use Try::Tiny;
 use BIGSdb::Exceptions;
 use BIGSdb::SequenceDataset qw(group_sequence_records get_dataset_counts);
-use BIGSdb::Utils;
 use constant TEMP_TABLE_THRESHOLD => 1000;
 my $logger = get_logger('BIGSdb.Plugins');
 
 sub new {
 	my ( $class, $args ) = @_;
 	my $self = {
-		datastore     => $args->{'datastore'},
-		contigManager => $args->{'contigManager'},
-		view          => $args->{'view'},
-		db            => $args->{'db'},
-		allele_cache  => {}
+		datastore    => $args->{'datastore'},
+		view         => $args->{'view'},
+		db           => $args->{'db'},
+		allele_cache => {}
 	};
 	bless $self, $class;
 	return $self;
 }
 
 sub get_dataset {
-	my ( $self, $locus, $isolate_ids, $options ) = @_;
-	$options //= {};
-	my $source = $options->{'source'} // 'designation';
-	return if $source ne 'designation' && $source ne 'seqbin';
+	my ( $self, $locus, $isolate_ids ) = @_;
 	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
 	return if !$locus_info;
 	my $selection = $self->validate_isolate_ids($isolate_ids);
 	return { error => 'One or more selected isolates are unavailable.' }
 	  if @{ $selection->{'invalid'} };
-	my $records = $self->_get_records( $locus, $selection->{'valid'}, $locus_info, $options );
+	my $records = $self->_get_records( $locus, $selection->{'valid'} );
 	my $dataset = group_sequence_records($records);
 	my $counts  = get_dataset_counts($dataset);
 	$dataset->{'counts'}    = $counts;
@@ -61,10 +56,6 @@ sub get_dataset {
 	  scalar @{ $selection->{'valid'} };
 	$dataset->{'excluded_isolate_count'} =
 	  $dataset->{'selected_isolate_count'} - $counts->{'isolate_count'};
-	$dataset->{'options'} = {
-		source              => $source,
-		exclude_incompletes => $options->{'exclude_incompletes'} ? 1 : 0
-	};
 	return $dataset;
 }
 
@@ -158,55 +149,51 @@ sub _get_visible_isolate_ids {
 }
 
 sub _get_records {
-	my ( $self, $locus, $isolate_ids, $locus_info, $options ) = @_;
+	my ( $self, $locus, $isolate_ids ) = @_;
 	return [] if !@$isolate_ids;
-	my $metadata          = $self->_get_sequence_metadata( $locus, $isolate_ids, $locus_info, $options );
-	my $retrieval_options = {
-		%$options,
+	my $designations = $self->_get_sequence_metadata( $locus, $isolate_ids );
+	my $options      = {
 		locus_object => $self->{'datastore'}->get_locus($locus),
-		data_type    => $locus_info->{'data_type'},
-		designations => $metadata->{'designations'},
-		tags         => $metadata->{'tags'}
+		designations => $designations
 	};
 	my @records;
 	foreach my $isolate_id (@$isolate_ids) {
-		my $isolate_records = $self->_get_isolate_records( $locus, $isolate_id, $retrieval_options );
+		my $isolate_records = $self->_get_designated_records( $locus, $isolate_id, $options );
 		push @records, @$isolate_records;
 	}
 	return \@records;
 }
 
 sub _get_sequence_metadata {
-	my ( $self, $locus, $isolate_ids, $locus_info, $options ) = @_;
+	my ( $self, $locus, $isolate_ids ) = @_;
 	my $datastore = $self->{'datastore'};
-	my ( $temp_table, $clause, @params );
 	if ( @$isolate_ids < TEMP_TABLE_THRESHOLD ) {
 		my $placeholders = join ',', ('?') x @$isolate_ids;
-		$clause = "isolate_id IN ($placeholders)";
-		@params = @$isolate_ids;
-	} else {
-		$temp_table = $datastore->create_temp_list_table_from_array( 'integer', $isolate_ids );
-		BIGSdb::Exception::Database::Connection->throw('Cannot create isolate selection table') if !$temp_table;
+		return $self->_get_designation_metadata(
+			$locus,
+			{
+				clause => "isolate_id IN ($placeholders)",
+				params => $isolate_ids
+			}
+		);
+	}
+	my $temp_table = $datastore->create_temp_list_table_from_array( 'integer', $isolate_ids );
+	BIGSdb::Exception::Database::Connection->throw('Cannot create isolate selection table')
+	  if !$temp_table;
+	my $designations;
+	try {
 		$self->{'db'}->do("ANALYZE $temp_table");
-		$clause = "isolate_id IN (SELECT value FROM $temp_table)";
-	}
-	my $filter = {
-		clause => $clause,
-		params => \@params
+		$designations = $self->_get_designation_metadata(
+			$locus,
+			{
+				clause => "isolate_id IN (SELECT value FROM $temp_table)",
+				params => []
+			}
+		);
+	} finally {
+		$self->{'db'}->do("DROP TABLE $temp_table");
 	};
-	my $designations = $self->_get_designation_metadata( $locus, $filter );
-	my $tags         = {};
-	if (   $locus_info->{'data_type'} eq 'DNA'
-		&& $self->{'contigManager'} )
-	{
-		$tags = $self->_get_tag_metadata( $locus, $filter, $options );
-	}
-	$self->{'db'}->do("DROP TABLE $temp_table")
-	  if defined $temp_table;
-	return {
-		designations => $designations,
-		tags         => $tags
-	};
+	return $designations;
 }
 
 sub _get_designation_metadata {
@@ -225,37 +212,6 @@ sub _get_designation_metadata {
 	return \%designations;
 }
 
-sub _get_tag_metadata {
-	my ( $self, $locus, $filter, $options ) = @_;
-	my $qry =
-		'SELECT isolate_id,id,seqbin_id,start_pos,end_pos,reverse,complete '
-	  . "FROM allele_sequences WHERE locus=? AND $filter->{'clause'}";
-	$qry .= ' AND complete' if $options->{'exclude_incompletes'};
-	$qry .= ' ORDER BY isolate_id,id';
-	my $rows = $self->{'datastore'}
-	  ->run_query( $qry, [ $locus, @{ $filter->{'params'} } ], { fetch => 'all_arrayref', slice => {} } );
-	my %tags;
-	foreach my $row (@$rows) {
-		push @{ $tags{ $row->{'isolate_id'} } }, $row;
-	}
-	return \%tags;
-}
-
-sub _get_isolate_records {
-	my ( $self, $locus, $isolate_id, $options ) = @_;
-	my $source = $options->{'source'} // 'designation';
-	if ( $source eq 'seqbin' && $options->{'data_type'} eq 'DNA' ) {
-		my $records = $self->_get_tagged_records( $locus, $isolate_id, $options );
-		return $records if @$records;
-	}
-	my $records = $self->_get_designated_records( $locus, $isolate_id, $options );
-	return $records if @$records;
-	if ( $source eq 'designation' && $options->{'data_type'} eq 'DNA' ) {
-		return $self->_get_tagged_records( $locus, $isolate_id, $options );
-	}
-	return [];
-}
-
 sub _get_designated_records {
 	my ( $self, $locus, $isolate_id, $options ) = @_;
 	my $locus_object = $options->{'locus_object'};
@@ -270,7 +226,6 @@ sub _get_designated_records {
 			id         => "$isolate_id:allele:$allele_id",
 			isolate_id => $isolate_id,
 			allele_id  => "$allele_id",
-			source     => 'designation',
 			sequence   => $sequence
 		  };
 	}
@@ -296,40 +251,5 @@ sub _get_designated_sequence {
 	};
 	$cache->{$allele_id} = $sequence;
 	return $sequence;
-}
-
-sub _get_tagged_records {
-	my ( $self, $locus, $isolate_id, $options ) = @_;
-	return [] if !$self->{'contigManager'};
-	my $tags = $options->{'tags'}->{$isolate_id} // [];
-	my @records;
-	foreach my $tag (@$tags) {
-		my $sequence = $self->_get_tagged_sequence($tag);
-		next if !defined $sequence || !length $sequence;
-		push @records,
-		  {
-			id         => "$isolate_id:tag:$tag->{'id'}",
-			isolate_id => $isolate_id,
-			tag_id     => $tag->{'id'},
-			source     => 'seqbin',
-			sequence   => $sequence
-		  };
-	}
-	return \@records;
-}
-
-sub _get_tagged_sequence {
-	my ( $self, $tag ) = @_;
-	my $fragment = $self->{'contigManager'}->get_contig_fragment(
-		{
-			seqbin_id => $tag->{'seqbin_id'},
-			start     => $tag->{'start_pos'},
-			end       => $tag->{'end_pos'},
-			reverse   => $tag->{'reverse'},
-			flanking  => 0
-		}
-	);
-	return if !$fragment;
-	return $fragment->{'seq'};
 }
 1;

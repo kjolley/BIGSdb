@@ -1158,12 +1158,7 @@ sub make_isolate_dataset {
 		counts => {
 			distinct_sequences   => 1,
 			sequence_occurrences => 2,
-			isolate_count        => 2,
-			source_counts        => { designation => 2 }
-		},
-		options => {
-			source              => 'designation',
-			exclude_incompletes => 1
+			isolate_count        => 2
 		},
 		selected_isolate_count => 2,
 		excluded_isolate_count => 0
@@ -1245,40 +1240,6 @@ subtest 'Isolate selection independent of locus' => sub {
 	my $selection = $plugin->_resolve_isolate_selection;
 	is( $selection->{'mode'}, 'custom', 'Custom selection retained' );
 	is_deeply( $selection->{'isolate_ids'}, [ 1, 2 ], 'Selected isolates retained when changing locus' );
-};
-subtest 'Default isolate sequence options' => sub {
-	my $plugin = make_plugin();
-	is_deeply(
-		$plugin->_get_isolate_sequence_options,
-		{
-			source              => 'designation',
-			exclude_incompletes => 1
-		},
-		'Default sequence acquisition options'
-	);
-};
-subtest 'Explicit isolate sequence options' => sub {
-	my $plugin = make_plugin();
-	my $q      = $plugin->{'cgi'};
-	$q->param( sequence_source     => 'seqbin' );
-	$q->param( exclude_incompletes => 0 );
-	is_deeply(
-		$plugin->_get_isolate_sequence_options,
-		{
-			source              => 'seqbin',
-			exclude_incompletes => 0
-		},
-		'Explicit options retained'
-	);
-};
-subtest 'Invalid isolate sequence options' => sub {
-	my $plugin = make_plugin();
-	my $q      = $plugin->{'cgi'};
-	$q->param( sequence_source => 'invalid' );
-	ok( !$plugin->_get_isolate_sequence_options, 'Invalid sequence source rejected' );
-	$q->param( sequence_source     => 'designation' );
-	$q->param( exclude_incompletes => 2 );
-	ok( !$plugin->_get_isolate_sequence_options, 'Invalid incomplete sequence option rejected' );
 };
 
 sub make_versioned_isolate_plugin {
@@ -1515,10 +1476,6 @@ sub make_acquisition_context {
 			mode        => 'custom',
 			isolate_ids => [ 1, 2, 3 ]
 		},
-		sequence_options => {
-			source              => 'designation',
-			exclude_incompletes => 1
-		},
 		analysis => 'overview'
 	};
 }
@@ -1537,13 +1494,8 @@ sub make_acquisition_plugin {
 	if ( $status eq 'finished' ) {
 		my $dataset  = make_isolate_dataset();
 		my $metadata = $plugin->_get_dataset_metadata($dataset);
-		$metadata->{'selected_isolate_count'} = 3;
-		$metadata->{'excluded_isolate_count'} = 1;
-		$metadata->{'options'}                = {
-			source              => 'designation',
-			exclude_incompletes => 1
-		};
-		$metadata->{'counts'}->{'source_counts'}            = { designation => 2 };
+		$metadata->{'selected_isolate_count'}               = 3;
+		$metadata->{'excluded_isolate_count'}               = 1;
 		$manager->{'data'}->{$job_id}->{'input'}            = $dataset->{'records'};
 		$manager->{'data'}->{$job_id}->{'membership'}       = $dataset->{'membership'};
 		$manager->{'data'}->{$job_id}->{'dataset_metadata'} = $metadata;
@@ -1674,11 +1626,28 @@ subtest 'Incomplete acquisition resources rejected' => sub {
 		ok( !$plugin->_get_acquisition_metadata( $job_id, $task ), "Dataset rejected when $key is missing" );
 	}
 };
-subtest 'Acquisition metadata with incorrect provenance rejected' => sub {
+subtest 'Legacy acquisition metadata rejected' => sub {
 	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
-	$plugin->{'jobManager'}->{'data'}->{$job_id}->{'dataset_metadata'}->{'options'}->{'source'} = 'seqbin';
+	$plugin->{'jobManager'}->{'data'}->{$job_id}->{'dataset_metadata'}->{'version'} = 1;
 	my $task = $plugin->_get_authorised_acquisition_job($job_id);
-	ok( !$plugin->_get_acquisition_metadata( $job_id, $task ), 'Incompatible acquisition options rejected' );
+	ok( !$plugin->_get_acquisition_metadata( $job_id, $task ), 'Legacy acquisition metadata rejected' );
+};
+subtest 'Legacy acquisition job not reused' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'reusable_jobs'} = [$job_id];
+	$manager->{'params'}->{$job_id}->{'dataset_version'} = 1;
+	ok( !$plugin->_get_authorised_acquisition_job($job_id), 'Legacy acquisition job not authorised' );
+	$plugin->_start_acquisition( make_acquisition_context() );
+	is( $manager->{'add_job_calls'}, 1,              'New designation-only acquisition submitted' );
+	is( $plugin->{'waiting_job'},    'BIGSdb_67890', 'New acquisition monitored' );
+};
+subtest 'Acquisition submission uses designation-only resource version' => sub {
+	my $plugin     = make_versioned_isolate_plugin();
+	my $submission = $plugin->_get_acquisition_submission( make_acquisition_context() );
+	is( $submission->{'parameters'}->{'dataset_version'}, 2, 'New dataset version' );
+	ok( !exists $submission->{'parameters'}->{'source'},              'No source preference' );
+	ok( !exists $submission->{'parameters'}->{'exclude_incompletes'}, 'No tag filtering option' );
 };
 subtest 'Acquisition selection digest mismatch rejected' => sub {
 	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
@@ -1758,31 +1727,19 @@ subtest 'Acquisition parameter compatibility' => sub {
 	my $params     = $submission->{'parameters'};
 	ok( $plugin->_acquisition_parameters_match( $params, {%$params} ), 'Identical acquisition parameters match' );
 	my %changes = (
-		locus               => 'different_locus',
-		data_type           => 'peptide',
-		dataset_type        => 'other_dataset',
-		dataset_version     => 2,
-		source              => 'seqbin',
-		exclude_incompletes => 0,
-		selection_digest    => sha256_hex('1,2,4'),
-		owner_type          => 'session',
-		owner_digest        => 'different_session',
-		set_id              => 99
+		locus            => 'different_locus',
+		data_type        => 'peptide',
+		dataset_type     => 'other_dataset',
+		dataset_version  => 1,
+		selection_digest => sha256_hex('1,2,4'),
+		owner_type       => 'session',
+		owner_digest     => 'different_session',
+		set_id           => 99
 	);
 	foreach my $key ( sort keys %changes ) {
 		my $modified = { %$params, $key => $changes{$key} };
 		ok( !$plugin->_acquisition_parameters_match( $params, $modified ), "Different $key prevents reuse" );
 	}
-};
-subtest 'Incompatible acquisition options prevent reuse' => sub {
-	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
-	my $manager = $plugin->{'jobManager'};
-	$manager->{'reusable_jobs'} = [$job_id];
-	my $context = make_acquisition_context();
-	$context->{'sequence_options'}->{'source'} = 'seqbin';
-	$plugin->_start_acquisition($context);
-	is( $manager->{'add_job_calls'}, 1,              'New acquisition submitted' );
-	is( $plugin->{'waiting_job'},    'BIGSdb_67890', 'New acquisition monitored' );
 };
 subtest 'Different selection prevents acquisition reuse' => sub {
 	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');

@@ -50,11 +50,10 @@ Log::Log4perl->easy_init($OFF);
 	package MockAcquisitionProvider;
 
 	sub get_dataset {
-		my ( $self, $locus, $ids, $options ) = @_;
+		my ( $self, $locus, $ids ) = @_;
 		$self->{'calls'}++;
-		$self->{'locus'}   = $locus;
-		$self->{'ids'}     = [@$ids];
-		$self->{'options'} = {%$options};
+		$self->{'locus'} = $locus;
+		$self->{'ids'}   = [@$ids];
 		return $self->{'dataset'};
 	}
 }
@@ -85,13 +84,11 @@ sub make_dataset {
 			sequence_1 => [
 				{
 					isolate_id => 1,
-					source     => 'designation',
 					allele_id  => '1'
 				},
 				{
 					isolate_id => 2,
-					source     => 'seqbin',
-					tag_id     => 101
+					allele_id  => '1'
 				}
 			]
 		},
@@ -99,10 +96,6 @@ sub make_dataset {
 			isolate_count        => 2,
 			sequence_occurrences => 2,
 			distinct_sequences   => 1
-		},
-		options => {
-			source              => 'designation',
-			exclude_incompletes => 1
 		},
 		selected_isolate_count => 3,
 		excluded_isolate_count => 1
@@ -136,7 +129,6 @@ sub make_plugin {
 		jobManager    => $manager,
 		datastore     => $datastore,
 		provider      => $provider,
-		contigManager => {},
 		system        => {
 			dbtype => 'isolates',
 			view   => 'accessible_isolates'
@@ -148,10 +140,11 @@ sub make_plugin {
 
 sub make_params {
 	return {
-		locus               => 'test_locus',
-		set_id              => 2,
-		source              => 'designation',
-		exclude_incompletes => 1
+		locus           => 'test_locus',
+		data_type       => 'DNA',
+		set_id          => 2,
+		dataset_type    => 'isolate_sequences',
+		dataset_version => 2
 	};
 }
 subtest 'Internal acquisition service attributes' => sub {
@@ -167,14 +160,6 @@ subtest 'Successful sequence acquisition' => sub {
 	is( $provider->{'calls'}, 1,            'Dataset acquired once' );
 	is( $provider->{'locus'}, 'test_locus', 'Correct locus requested' );
 	is_deeply( $provider->{'ids'}, [ 1, 2, 3 ], 'Submitted selection retained' );
-	is_deeply(
-		$provider->{'options'},
-		{
-			source              => 'designation',
-			exclude_incompletes => 1
-		},
-		'Acquisition options retained'
-	);
 	my $data = $manager->{'data'}->{$job_id};
 	is_deeply( $data->{'input'}, $provider->{'dataset'}->{'records'}, 'Grouped sequence records and weights saved' );
 	is_deeply( $data->{'membership'},  $provider->{'dataset'}->{'membership'}, 'Complete provenance saved' );
@@ -197,21 +182,6 @@ subtest 'Successful sequence acquisition' => sub {
 		[ map { $_->{'stage'} } @{ $manager->{'updates'} } ],
 		[ 'Preparing isolate selection', 'Retrieving isolate sequences', 'Saving acquired dataset' ],
 		'Acquisition progress stages reported'
-	);
-};
-subtest 'Tagged sequence preference' => sub {
-	my ( $plugin, undef, $provider ) = make_plugin();
-	my $params = make_params();
-	$params->{'source'}              = 'seqbin';
-	$params->{'exclude_incompletes'} = 0;
-	$plugin->run_job( $job_id, $params );
-	is_deeply(
-		$provider->{'options'},
-		{
-			source              => 'seqbin',
-			exclude_incompletes => 0
-		},
-		'Tagged sequence preference and incomplete option passed through'
 	);
 };
 subtest 'No available sequences is a valid result' => sub {
@@ -242,14 +212,18 @@ subtest 'Acquisition failure does not publish results' => sub {
 };
 subtest 'Invalid acquisition requests' => sub {
 	my @cases = (
-		{
-			name   => 'Invalid source',
-			params => { source => 'invalid' }
-		},
-		{
-			name   => 'Invalid incomplete option',
-			params => { exclude_incompletes => 2 }
-		},
+{
+	name   => 'Unsupported dataset version',
+	params => { dataset_version => 1 }
+},
+{
+	name   => 'Invalid dataset type',
+	params => { dataset_type => 'other_dataset' }
+},
+{
+	name   => 'Incorrect locus data type',
+	params => { data_type => 'peptide' }
+},
 		{
 			name   => 'Unavailable locus',
 			params => { locus => 'unavailable' }
@@ -296,38 +270,38 @@ subtest 'Sequence definition database rejected' => sub {
 	isa_ok( $@, 'BIGSdb::Exception::Plugin' );
 	is( $provider->{'calls'}, 0, 'No acquisition attempted' );
 };
-subtest 'Missing contig manager for nucleotide locus' => sub {
-	my ( $plugin, $manager, $provider ) = make_plugin();
-	delete $plugin->{'contigManager'};
-	my $success = eval {
-		$plugin->run_job( $job_id, make_params() );
-		1;
-	};
-	ok( !$success, 'Missing contig manager rejected' );
-	isa_ok( $@, 'BIGSdb::Exception::Plugin' );
-	is( $provider->{'calls'}, 0, 'No incomplete acquisition attempted' );
-};
-subtest 'Peptide acquisition without contig manager' => sub {
-	my ( $plugin, $manager, $provider ) = make_plugin();
-	delete $plugin->{'contigManager'};
-	$plugin->{'datastore'}->{'locus_info'}->{'test_locus'}->{'data_type'} = 'peptide';
-	$provider->{'dataset'}->{'data_type'}                                 = 'peptide';
-	$provider->{'dataset'}->{'records'}->[0]->{'sequence'}                = 'MK';
-	$plugin->run_job( $job_id, make_params() );
-	is( $provider->{'calls'},                                               1,         'Peptide dataset acquired' );
-	is( $manager->{'data'}->{$job_id}->{'dataset_metadata'}->{'data_type'}, 'peptide', 'Peptide data type retained' );
-};
-subtest 'Tagged peptide acquisition rejected' => sub {
+subtest 'Peptide acquisition' => sub {
 	my ( $plugin, $manager, $provider ) = make_plugin();
 	$plugin->{'datastore'}->{'locus_info'}->{'test_locus'}->{'data_type'} = 'peptide';
+	$provider->{'dataset'}->{'data_type'} = 'peptide';
+	$provider->{'dataset'}->{'records'}->[0]->{'sequence'} = 'MK';
+
 	my $params = make_params();
+	$params->{'data_type'} = 'peptide';
+
+	$plugin->run_job( $job_id, $params );
+
+	is( $provider->{'calls'}, 1, 'Peptide dataset acquired' );
+	is(
+		$manager->{'data'}->{$job_id}->{'dataset_metadata'}->{'data_type'},
+		'peptide',
+		'Peptide data type retained'
+	);
+};
+subtest 'Legacy acquisition job rejected' => sub {
+	my ( $plugin, $manager, $provider ) = make_plugin();
+	my $params = make_params();
+	$params->{'dataset_version'} = 1;
 	$params->{'source'} = 'seqbin';
+
 	my $success = eval {
 		$plugin->run_job( $job_id, $params );
 		1;
 	};
-	ok( !$success, 'Invalid peptide source rejected' );
+
+	ok( !$success, 'Legacy acquisition rejected' );
 	isa_ok( $@, 'BIGSdb::Exception::Plugin' );
 	is( $provider->{'calls'}, 0, 'No acquisition attempted' );
+	is( $manager->{'batch_calls'}, 0, 'No resources published' );
 };
 done_testing;

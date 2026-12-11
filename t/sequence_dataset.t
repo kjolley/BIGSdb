@@ -47,60 +47,40 @@ subtest 'Preserve isolate provenance' => sub {
 				id         => '1',
 				isolate_id => 12,
 				allele_id  => '10',
-				source     => 'designation',
-				sequence   => 'ATGAAA',
+				sequence   => 'ATGAAA'
 			},
 			{
 				id         => '2',
 				isolate_id => 27,
-				tag_id     => 1024,
-				source     => 'seqbin',
+				allele_id  => '10',
 				sequence   => 'ATGAAA'
 			},
 			{
 				id         => '3',
 				isolate_id => 27,
-				tag_id     => 1025,
-				source     => 'seqbin',
+				allele_id  => '11',
 				sequence   => 'ATGGAA'
 			}
 		]
 	);
 	is_deeply(
 		$dataset->{'membership'}->{'sequence_1'},
-		[
-			{
-				id         => '1',
-				isolate_id => 12,
-				allele_id  => '10',
-				source     => 'designation'
-			},
-			{
-				id         => '2',
-				isolate_id => 27,
-				tag_id     => 1024,
-				source     => 'seqbin'
-			}
-		],
-		'Sequence source and provenance preserved'
+		[ { id => '1', isolate_id => 12, allele_id => '10' }, { id => '2', isolate_id => 27, allele_id => '10' } ],
+		'Isolate and allele provenance retained'
 	);
 	is_deeply(
 		get_dataset_counts($dataset),
 		{
 			distinct_sequences   => 2,
 			sequence_occurrences => 3,
-			isolate_count        => 2,
-			source_counts        => {
-				designation => 1,
-				seqbin      => 2
-			}
+			isolate_count        => 2
 		},
 		'Isolate and sequence occurrence counts distinguished'
 	);
 };
 subtest 'Empty sequences' => sub {
 	my $dataset = group_sequence_records(
-		[ { id => '1', sequence => q(), source_counts => {} }, { id => '2', sequence => 'ATG', source_counts => {} } ]
+		[ { id => '1', sequence => q() }, { id => '2', sequence => 'ATG' } ]
 	);
 	is( scalar @{ $dataset->{'records'} },  1,            'Empty sequences excluded' );
 	is( $dataset->{'records'}->[0]->{'id'}, 'sequence_1', 'Group identifiers remain consecutive' );
@@ -113,7 +93,6 @@ subtest 'Empty dataset' => sub {
 			distinct_sequences   => 0,
 			sequence_occurrences => 0,
 			isolate_count        => 0,
-			source_counts        => {}
 		},
 		'Empty dataset handled'
 	);

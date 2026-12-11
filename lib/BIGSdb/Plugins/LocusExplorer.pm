@@ -145,27 +145,13 @@ $(function () {
 		var initialSelection = $('#selection').val();
 		var initialIds = $ids.val();
 
-		var initialSource =
-			$form.find('[name="sequence_source"]:checked').val();
-
-		var initialIncomplete =
-			$('#exclude_incompletes').val();
-
 		function update_selection() {
-			var selection = $('#selection').val();
-			var custom = selection === 'custom';
-
-			var source =
-				$form.find('[name="sequence_source"]:checked').val();
-
-			var incomplete =
-				$('#exclude_incompletes').val();
-
-			var changed = selection !== initialSelection ||
-				(custom && $ids.val() !== initialIds) ||
-				source !== initialSource ||
-				incomplete !== initialIncomplete;
-
+			var custom = $('#selection').val() === 'custom';
+		
+			var changed =
+				$('#selection').val() !== initialSelection ||
+				(custom && $ids.val() !== initialIds);
+		
 			$('#custom_allele_selection').toggle(custom);
 			$('#locus_explorer_apply').toggle(changed);
 		}
@@ -173,10 +159,6 @@ $(function () {
 		$('#selection').on('change', update_selection);
 
 		$ids.on('input', update_selection);
-
-		$form.find(
-			'[name="sequence_source"], #exclude_incompletes'
-		).on('change', update_selection);
 
 		update_selection();
 
@@ -615,19 +597,6 @@ sub _get_requested_isolate_ids {
 	return;
 }
 
-sub _get_isolate_sequence_options {
-	my ($self) = @_;
-	my $q      = $self->{'cgi'};
-	my $source = $q->param('sequence_source') // 'designation';
-	return if $source ne 'designation' && $source ne 'seqbin';
-	my $exclude = $q->param('exclude_incompletes') // 1;
-	return if $exclude !~ /\A[01]\z/x;
-	return {
-		source              => $source,
-		exclude_incompletes => 0 + $exclude
-	};
-}
-
 sub _get_available_isolate_analyses {
 	my ( $self, $context ) = @_;
 	my @analyses = ('overview');
@@ -647,24 +616,13 @@ sub _get_available_isolate_analyses {
 sub _run_isolate_analysis {
 	my ( $self, $context ) = @_;
 	my $selection = $self->_resolve_isolate_selection;
-	my $options   = $self->_get_isolate_sequence_options;
-	$context->{'selection'}        = $selection;
-	$context->{'sequence_options'} = $options;
-	if (   $context->{'locus_info'}->{'data_type'} ne 'DNA'
-		&& $options )
-	{
-		$options->{'source'} = 'designation';
-	}
+	$context->{'selection'} = $selection;
 	my $analyses = $self->_get_available_isolate_analyses($context);
 	$context->{'analyses'} = $analyses;
 	$context->{'analysis'} = $self->_get_requested_analysis($analyses);
 	$self->_print_interface($context);
 	if ( $selection->{'error'} ) {
 		$self->print_bad_status( { message => $selection->{'error'} } );
-		return;
-	}
-	if ( !$options ) {
-		$self->print_bad_status( { message => q(Invalid sequence acquisition options.) } );
 		return;
 	}
 	if ( !@{ $selection->{'isolate_ids'} } ) {
@@ -1057,8 +1015,7 @@ sub _get_overview_chart_data {
 
 sub _print_isolate_dataset_summary {
 	my ( $self, $dataset ) = @_;
-	my $counts  = $dataset->{'counts'};
-	my $sources = $counts->{'source_counts'};
+	my $counts = $dataset->{'counts'};
 	say q(<div class="box" id="isolate_dataset_summary">);
 	say q(<h2>Sequence acquisition summary</h2>);
 	$self->_print_metrics(
@@ -1066,15 +1023,13 @@ sub _print_isolate_dataset_summary {
 			[ 'Selected isolates',    $dataset->{'selected_isolate_count'} ],
 			[ 'Isolates represented', $counts->{'isolate_count'} ],
 			[ 'Isolates excluded',    $dataset->{'excluded_isolate_count'} ],
-			[ 'Sequence occurrences', $counts->{'sequence_occurrences'} ],
-			[ 'Distinct sequences',   $counts->{'distinct_sequences'} ],
-			[ 'Occurrences from designations', $sources->{'designation'} // 0 ],
-			[ 'Occurrences from tags',         $sources->{'seqbin'}      // 0 ]
+			[ 'Allele occurrences',   $counts->{'sequence_occurrences'} ],
+			[ 'Distinct sequences',   $counts->{'distinct_sequences'} ]
 		]
 	);
-	say q(<p class="comment">An isolate may contribute more than one sequence occurrence. )
-	  . q(Source counts describe the sequences actually retrieved, )
-	  . q(including those obtained from the alternative source where necessary.</p>);
+	say q(<p class="comment">Only isolates with eligible designated allele sequences )
+	  . q(contribute to the analysis. An isolate may contribute more than one )
+	  . q(distinct allele designation.</p>);
 	say q(</div>);
 	return;
 }
@@ -1101,16 +1056,13 @@ sub _get_acquisition_submission {
 	my $owner = $self->get_analysis_owner;
 	return if !$owner;
 	my $ids     = $context->{'selection'}->{'isolate_ids'};
-	my $options = $context->{'sequence_options'};
 	my $params  = {
-		locus               => $context->{'locus'},
-		data_type           => $context->{'locus_info'}->{'data_type'},
-		dataset_type        => 'isolate_sequences',
-		dataset_version     => 1,
-		source              => $options->{'source'},
-		exclude_incompletes => $options->{'exclude_incompletes'},
-		selection_digest    => sha256_hex( join ',', @$ids ),
-		owner_type          => $owner->{'type'}
+		locus            => $context->{'locus'},
+		data_type        => $context->{'locus_info'}->{'data_type'},
+		dataset_type     => 'isolate_sequences',
+		dataset_version  => 2,
+		selection_digest => sha256_hex( join ',', @$ids ),
+		owner_type       => $owner->{'type'}
 	};
 	$params->{'owner_digest'} = $owner->{'digest'}
 	  if $owner->{'type'} eq 'session';
@@ -1190,8 +1142,7 @@ sub _acquisition_parameters_match {
 	my ( $self, $stored, $requested ) = @_;
 	foreach my $key (
 		qw(locus data_type dataset_type dataset_version
-		source exclude_incompletes selection_digest
-		owner_type owner_digest set_id)
+		selection_digest owner_type owner_digest set_id)
 	  )
 	{
 		return 0 if ( $stored->{$key} // q() ) ne ( $requested->{$key} // q() );
@@ -1217,7 +1168,7 @@ sub _start_alignment {
 	};
 	if ( $context->{'dataset'} ) {
 		$params->{'dataset_type'}    = 'isolate_sequences';
-		$params->{'dataset_version'} = 1;
+		$params->{'dataset_version'} = 2;
 	}
 	$params->{'owner_digest'} = $owner->{'digest'}
 	  if $owner->{'type'} eq 'session';
@@ -1321,6 +1272,7 @@ sub _get_authorised_alignment_job {
 	my $task = $self->_get_authorised_sequence_job( $job_id, 'SequenceAlignment' );
 	return if !$task;
 	if ( ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
+		return if ( $task->{'params'}->{'dataset_version'} // q() ) ne '2';
 		return if !$self->_is_isolate_database;
 		return if !$self->_is_isolate_alignment_accessible($job_id);
 	}
@@ -1333,7 +1285,7 @@ sub _get_authorised_acquisition_job {
 	my $task = $self->_get_authorised_sequence_job( $job_id, 'SequenceAcquisition' );
 	return if !$task;
 	return if ( $task->{'params'}->{'dataset_type'}    // q() ) ne 'isolate_sequences';
-	return if ( $task->{'params'}->{'dataset_version'} // q() ) ne '1';
+	return if ( $task->{'params'}->{'dataset_version'} // q() ) ne '2';
 	return $task;
 }
 
@@ -1349,8 +1301,7 @@ sub _get_acquisition_metadata {
 	my $provider = $self->_get_isolate_dataset_provider;
 	return if !$provider->all_isolates_visible($ids);
 	my $metadata = $manager->get_job_data( $job_id, 'dataset_metadata' );
-	return if ref $metadata ne 'HASH';
-	return if ( $metadata->{'version'}      // q() ) ne '1';
+	return if ( $metadata->{'version'}      // q() ) ne '2';
 	return if ( $metadata->{'dataset_type'} // q() ) ne 'isolate_sequences';
 	return if ( $metadata->{'locus'}        // q() ) ne $params->{'locus'};
 	my $locus_info = $self->{'datastore'}->get_locus_info( $params->{'locus'} );
@@ -1359,13 +1310,7 @@ sub _get_acquisition_metadata {
 	return
 	  if defined $params->{'data_type'}
 	  && $params->{'data_type'} ne $metadata->{'data_type'};
-	return if ref $metadata->{'options'} ne 'HASH';
 	return if ref $metadata->{'counts'} ne 'HASH';
-	return if ref $metadata->{'counts'}->{'source_counts'} ne 'HASH';
-	return
-	  if ( $metadata->{'options'}->{'source'} // q() ) ne ( $params->{'source'} // q() );
-	return
-	  if ( $metadata->{'options'}->{'exclude_incompletes'} // q() ) ne ( $params->{'exclude_incompletes'} // q() );
 	return
 	  if ( $metadata->{'selected_isolate_count'} // -1 ) != @$ids;
 	return if !$manager->job_data_exists( $job_id, 'input' );
@@ -2790,11 +2735,7 @@ sub _print_initial_locus_selection {
 	say $q->start_form( -id => 'locus_explorer_initial_form' );
 	$q->param( function => 'snp' );
 	say $q->hidden($_) foreach qw(db page name function);
-	foreach my $field (
-		qw(query_file list_file selection isolate_paste_list
-		allele_paste_list sequence_source exclude_incompletes)
-	  )
-	{
+	foreach my $field (qw(query_file list_file selection isolate_paste_list allele_paste_list)) {
 		say $q->hidden($field) if defined scalar $q->param($field);
 	}
 	say $q->hidden('allele_ids') if defined scalar $q->param('allele_ids');
@@ -2851,56 +2792,10 @@ sub _print_interface {
 	}
 	$self->_print_selection_fields($context);
 	$self->_print_custom_selection($selection);
-	$self->_print_isolate_sequence_options($context)
-	  if $self->_is_isolate_database;
 	$self->_print_selection_actions($context);
 	$self->_print_analysis_navigation($context);
 	say $q->end_form;
 	say q(</div>);
-	return;
-}
-
-sub _print_isolate_sequence_options {
-	my ( $self, $context ) = @_;
-	my $q       = $self->{'cgi'};
-	my $options = $context->{'sequence_options'} // {
-		source              => 'designation',
-		exclude_incompletes => 1
-	};
-	if ( $context->{'locus_info'}->{'data_type'} ne 'DNA' ) {
-		say q(<p class="comment">Peptide sequences are retrieved from allele designations.</p>);
-		return;
-	}
-	say q(<div class="le_sequence_options">);
-	say q(<fieldset>);
-	say q(<legend>Sequence source preference</legend>);
-	say $q->radio_group(
-		-name   => 'sequence_source',
-		-values => [qw(designation seqbin)],
-		-labels => {
-			designation => 'Designated allele sequences',
-			seqbin      => 'Tagged sequences'
-		},
-		-default   => $options->{'source'},
-		-override  => 1,
-		-linebreak => 1
-	);
-	say q(<p class="comment">Use the alternative source if the preferred sequence source is unavailable.</p>);
-	say q(</fieldset>);
-	say q(<label class="le_incomplete_option">);
-	say q(Include incomplete tagged sequences: );
-	say $q->popup_menu(
-		-name   => 'exclude_incompletes',
-		-id     => 'exclude_incompletes',
-		-values => [ 1, 0 ],
-		-labels => {
-			1 => 'No',
-			0 => 'Yes'
-		},
-		-default  => $options->{'exclude_incompletes'},
-		-override => 1
-	);
-	say q(</label></div>);
 	return;
 }
 
@@ -4268,10 +4163,9 @@ sub _get_isolate_dataset_provider {
 	my ($self) = @_;
 	return BIGSdb::IsolateSequenceDataset->new(
 		{
-			db            => $self->{'db'},
-			datastore     => $self->{'datastore'},
-			contigManager => $self->{'contigManager'},
-			view          => $self->{'system'}->{'view'}
+			db        => $self->{'db'},
+			datastore => $self->{'datastore'},
+			view      => $self->{'system'}->{'view'}
 		}
 	);
 }
@@ -4279,7 +4173,7 @@ sub _get_isolate_dataset_provider {
 sub _get_dataset_metadata {
 	my ( $self, $dataset ) = @_;
 	return {
-		version                => 1,
+		version                => 2,
 		dataset_type           => 'isolate_sequences',
 		locus                  => $dataset->{'locus'},
 		data_type              => $dataset->{'data_type'},

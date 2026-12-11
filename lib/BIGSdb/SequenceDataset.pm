@@ -46,7 +46,7 @@ sub group_sequence_records {
 		my $group = $groups[$index];
 		$group->{'weight'}++;
 		my $member = { id => "$record->{'id'}" };
-		foreach my $field (qw(isolate_id allele_id source tag_id)) {
+		foreach my $field (qw(isolate_id allele_id)) {
 			$member->{$field} = $record->{$field}
 			  if defined $record->{$field};
 		}
@@ -62,7 +62,6 @@ sub get_dataset_counts {
 	my ($dataset) = @_;
 	my $occurrences = 0;
 	my %isolates;
-	my %sources;
 	foreach my $record ( @{ $dataset->{'records'} } ) {
 		$occurrences += $record->{'weight'} // 1;
 	}
@@ -70,15 +69,12 @@ sub get_dataset_counts {
 		foreach my $member (@$members) {
 			$isolates{ $member->{'isolate_id'} } = 1
 			  if defined $member->{'isolate_id'};
-			$sources{ $member->{'source'} }++
-			  if defined $member->{'source'};
 		}
 	}
 	return {
 		distinct_sequences   => scalar @{ $dataset->{'records'} },
 		sequence_occurrences => $occurrences,
-		isolate_count        => scalar keys %isolates,
-		source_counts        => \%sources
+		isolate_count        => scalar keys %isolates
 	};
 }
 

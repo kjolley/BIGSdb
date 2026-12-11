@@ -135,16 +135,6 @@ use BIGSdb::IsolateSequenceDataset;
 		die "Unexpected statement: $qry";
 	}
 }
-{
-
-	package TestContigManager;
-
-	sub get_contig_fragment {
-		my ( $self, $args ) = @_;
-		$self->{'calls'}++;
-		return { seq => $self->{'sequences'}->{ $args->{'seqbin_id'} } };
-	}
-}
 
 sub make_provider {
 	my $locus = bless {
@@ -195,95 +185,150 @@ sub make_provider {
 		}
 	  },
 	  'TestDatastore';
-	my $contig_manager = bless {
-		sequences => {
-			1001 => 'ATGGAA',
-			1002 => 'ATGAAA',
-			1003 => 'ATG'
-		},
-		calls => 0
-	  },
-	  'TestContigManager';
+
 	my $provider = BIGSdb::IsolateSequenceDataset->new(
 		{
 			db            => $datastore,
 			datastore     => $datastore,
-			contigManager => $contig_manager,
 			view          => 'isolates'
 		}
 	);
-	return ( $provider, $datastore, $contig_manager );
+	return ( $provider, $datastore );
 }
-subtest 'Prefer designated sequences' => sub {
-	my ( $provider, $datastore, $contig_manager ) = make_provider();
+subtest 'Acquire designated sequences only' => sub {
+	my ( $provider, $datastore ) = make_provider();
+
 	my $dataset = $provider->get_dataset(
 		'test_locus',
-		[ 1, 2, 3, 4 ],
-		{
-			source              => 'designation',
-			exclude_incompletes => 1
-		}
+		[ 1, 2, 3, 4 ]
 	);
-	is( $dataset->{'selected_isolate_count'}, 4, 'Four selected isolates' );
-	is( $dataset->{'excluded_isolate_count'}, 1, 'One isolate excluded' );
+
 	is_deeply(
 		$dataset->{'counts'},
 		{
-			distinct_sequences   => 1,
-			sequence_occurrences => 3,
-			isolate_count        => 3,
-			source_counts        => {
-				designation => 2,
-				seqbin      => 1
-			}
+			isolate_count        => 2,
+			sequence_occurrences => 2,
+			distinct_sequences   => 1
 		},
-		'Designations preferred with tagged sequence fallback'
+		'Only eligible designated sequences represented'
 	);
-	is( $datastore->{'locus'}->{'calls'}->{'1'}, 1, 'Shared allele sequence retrieved only once' );
-	is( $contig_manager->{'calls'},              1, 'Unnecessary tagged sequence retrieval avoided' );
-};
-subtest 'Prefer tagged sequences' => sub {
-	my ($provider) = make_provider();
-	my $dataset = $provider->get_dataset(
-		'test_locus',
-		[ 1, 2, 3 ],
-		{
-			source              => 'seqbin',
-			exclude_incompletes => 1
-		}
-	);
+
+	is( $dataset->{'selected_isolate_count'}, 4, 'All selected isolates counted' );
+	is( $dataset->{'excluded_isolate_count'}, 2, 'Isolates without sequences excluded' );
+	is( $dataset->{'records'}->[0]->{'weight'}, 2, 'Occurrence weight retained' );
+	is( $datastore->{'designation_queries'}, 1, 'Single bulk designation query' );
+	is( $datastore->{'locus'}->{'calls'}->{'1'}, 1, 'Allele sequence retrieved once' );
+
 	is_deeply(
-		$dataset->{'counts'},
-		{
-			distinct_sequences   => 2,
-			sequence_occurrences => 3,
-			isolate_count        => 3,
-			source_counts        => {
-				designation => 1,
-				seqbin      => 2
-			}
-		},
-		'Tagged sequences preferred with designation fallback'
+		$dataset->{'membership'}->{'sequence_1'},
+		[
+			{ id => '1:allele:1', isolate_id => 1, allele_id => '1' },
+			{ id => '2:allele:1', isolate_id => 2, allele_id => '1' }
+		],
+		'Isolate and allele provenance retained'
 	);
 };
-subtest 'Include multiple tagged sequences' => sub {
-	my ($provider) = make_provider();
+
+subtest 'Multiple distinct designations per isolate' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'designations'}->{1} = [qw(1 1 2)];
+
+	my $dataset = $provider->get_dataset( 'test_locus', [1] );
+
+	is( $dataset->{'counts'}->{'isolate_count'}, 1, 'One represented isolate' );
+	is( $dataset->{'counts'}->{'sequence_occurrences'}, 2, 'Two distinct designations' );
+	is( $dataset->{'counts'}->{'distinct_sequences'}, 2, 'Two distinct sequences' );
+};
+
+subtest 'Different allele identifiers with identical sequences' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'designations'}->{1} = [qw(1 2)];
+	$datastore->{'locus'}->{'sequences'}->{'2'} = 'ATGAAA';
+
+	my $dataset = $provider->get_dataset( 'test_locus', [1] );
+
+	is( $dataset->{'counts'}->{'isolate_count'}, 1, 'One represented isolate' );
+	is( $dataset->{'counts'}->{'sequence_occurrences'}, 2, 'Two allele occurrences' );
+	is( $dataset->{'counts'}->{'distinct_sequences'}, 1, 'Identical sequences grouped' );
+	is( $dataset->{'records'}->[0]->{'weight'}, 2, 'Both occurrences retained' );
+
+	is_deeply(
+		[ map { $_->{'allele_id'} } @{ $dataset->{'membership'}->{'sequence_1'} } ],
+		[ '1', '2' ],
+		'Both allele identifiers retained'
+	);
+};
+
+subtest 'Reserved designations excluded' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'designations'}->{1} = [qw(0 N P)];
+
+	my $dataset = $provider->get_dataset( 'test_locus', [1] );
+
+	is_deeply( $dataset->{'records'}, [], 'No eligible sequences' );
+	is( $dataset->{'excluded_isolate_count'}, 1, 'Isolate excluded' );
+	is_deeply( $datastore->{'locus'}->{'calls'}, {}, 'Reserved sequences not requested' );
+};
+
+subtest 'Unavailable allele sequences excluded' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'designations'}->{1} = [qw(999)];
+	$datastore->{'designations'}->{2} = [qw(999)];
+
+	my $dataset = $provider->get_dataset( 'test_locus', [ 1, 2 ] );
+
+	is_deeply( $dataset->{'records'}, [], 'Unavailable sequences excluded' );
+	is( $dataset->{'excluded_isolate_count'}, 2, 'Both isolates excluded' );
+	is( $datastore->{'locus'}->{'calls'}->{'999'}, 1, 'Unavailable sequence cached' );
+};
+
+subtest 'Peptide designation acquisition' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'data_type'} = 'peptide';
+	$datastore->{'locus'}->{'sequences'}->{'1'} = 'MKA';
+
+	my $dataset = $provider->get_dataset( 'test_locus', [ 1, 2 ] );
+
+	is( $dataset->{'data_type'}, 'peptide', 'Peptide data type retained' );
+	is( $dataset->{'records'}->[0]->{'sequence'}, 'MKA', 'Peptide sequence retained' );
+	is( $dataset->{'records'}->[0]->{'weight'}, 2, 'Peptide occurrence weight retained' );
+};
+
+subtest 'Empty isolate dataset' => sub {
+	my ( $provider, $datastore ) = make_provider();
+
+	my $dataset = $provider->get_dataset( 'test_locus', [] );
+
+	is_deeply( $dataset->{'records'}, [], 'Empty sequence dataset' );
+	is_deeply( $dataset->{'membership'}, {}, 'Empty membership' );
+	is( $dataset->{'selected_isolate_count'}, 0, 'No selected isolates' );
+	is( $datastore->{'designation_queries'} // 0, 0, 'No designation retrieval' );
+};
+
+subtest 'Bulk acquisition for large isolate selection' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'isolates'} = [ 1 .. 10_000 ];
+	$datastore->{'designations'} = {
+		map { $_ => ['1'] } 1 .. 10_000
+	};
+
 	my $dataset = $provider->get_dataset(
 		'test_locus',
-		[3],
-		{
-			source              => 'seqbin',
-			exclude_incompletes => 0
-		}
+		[ 1 .. 10_000 ]
 	);
-	is( $dataset->{'counts'}->{'sequence_occurrences'}, 2, 'Both sequence tags included' );
-	is( $dataset->{'counts'}->{'isolate_count'},        1, 'Multiple tags represent one isolate' );
+
+	is( $datastore->{'designation_queries'}, 1, 'Single bulk designation query' );
+	is( $datastore->{'locus'}->{'calls'}->{'1'}, 1, 'Allele retrieved once' );
+	is( $dataset->{'counts'}->{'isolate_count'}, 10_000, 'All isolates represented' );
+	is( $dataset->{'counts'}->{'sequence_occurrences'}, 10_000, 'All occurrences retained' );
+	is( $dataset->{'counts'}->{'distinct_sequences'}, 1, 'Identical sequences grouped' );
+	is( $datastore->{'temp_table_calls'}, 2, 'Validation and designation tables created' );
+	is( $datastore->{'drop_calls'}, 2, 'Both temporary tables removed' );
 };
 subtest 'Reject inaccessible isolates' => sub {
 	my ( $provider, $datastore, $contig_manager ) = make_provider();
 	my $dataset = $provider->get_dataset( 'test_locus', [ 1, 999 ], {} );
 	ok( $dataset->{'error'}, 'Inaccessible isolate rejected' );
-	is( $contig_manager->{'calls'}, 0, 'No sequence retrieval performed' );
 };
 subtest 'Deduplicate isolate selection' => sub {
 	my ($provider) = make_provider();
@@ -292,40 +337,22 @@ subtest 'Deduplicate isolate selection' => sub {
 	is( $dataset->{'counts'}->{'sequence_occurrences'}, 2, 'Duplicate selection does not inflate weights' );
 };
 subtest 'Do not mix peptide and nucleotide sequences' => sub {
-	my ( $provider, $datastore, $contig_manager ) = make_provider();
+	my ( $provider, $datastore ) = make_provider();
 	$datastore->{'data_type'} = 'peptide';
 	$datastore->{'locus'}->{'sequences'}->{'1'} = 'MKA';
 	my $dataset = $provider->get_dataset( 'test_locus', [ 1, 3 ], { source => 'seqbin' } );
 	is( $dataset->{'counts'}->{'sequence_occurrences'}, 1, 'Only designated peptide sequence included' );
-	is( $contig_manager->{'calls'},                     0, 'No nucleotide tags retrieved for peptide locus' );
 	is( $datastore->{'tag_queries'} // 0,               0, 'Tag metadata not retrieved for peptide loci' );
-};
-subtest 'Bulk sequence metadata retrieval' => sub {
-	my ( $provider, $datastore, $contig_manager ) = make_provider();
-	my $dataset = $provider->get_dataset(
-		'test_locus',
-		[ 1, 2, 3, 4 ],
-		{
-			source              => 'designation',
-			exclude_incompletes => 1
-		}
-	);
-	is( $datastore->{'designation_queries'},            1, 'Single bulk designation query' );
-	is( $datastore->{'tag_queries'},                    1, 'Single bulk tag metadata query' );
-	is( $contig_manager->{'calls'},                     1, 'Only required tagged fragment retrieved' );
-	is( $dataset->{'counts'}->{'sequence_occurrences'}, 3, 'Acquisition semantics unchanged' );
 };
 subtest 'Bulk query count independent of isolate count' => sub {
 	my ( $provider, $datastore ) = make_provider();
 	my @ids = 1 .. 10_000;
 	$datastore->{'isolates'} = \@ids;
-	$datastore->{'tags'}     = {};
 	foreach my $id (@ids) {
 		$datastore->{'designations'}->{$id} = ['1'];
 	}
 	my $dataset = $provider->get_dataset( 'test_locus', \@ids, {} );
 	is( $datastore->{'designation_queries'},            1,      'One designation query for 10,000 isolates' );
-	is( $datastore->{'tag_queries'},                    1,      'One tag metadata query for 10,000 isolates' );
 	is( $datastore->{'locus'}->{'calls'}->{'1'},        1,      'External allele retrieved once' );
 	is( $dataset->{'counts'}->{'sequence_occurrences'}, 10_000, 'All sequence occurrences retained' );
 	is( $dataset->{'counts'}->{'distinct_sequences'},   1,      'Identical sequences grouped' );
@@ -395,8 +422,6 @@ subtest 'Acquisition rejects unavailable isolates' => sub {
 	my $dataset = $provider->get_dataset( 'test_locus', [ 1, 999 ], { source => 'designation' } );
 	ok( $dataset->{'error'}, 'Unavailable isolate causes acquisition failure' );
 	is( $datastore->{'designation_queries'} // 0, 0, 'No designation retrieval' );
-	is( $datastore->{'tag_queries'}         // 0, 0, 'No tag metadata retrieval' );
-	is( $contig_manager->{'calls'}, 0, 'No contig retrieval' );
 };
 subtest 'Large selection validation and acquisition' => sub {
 	my ( $provider, $datastore ) = make_provider();
