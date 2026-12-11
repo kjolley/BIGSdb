@@ -1396,4 +1396,78 @@ subtest 'Missing alignment membership rejected' => sub {
 	ok( !$plugin->_is_isolate_alignment_accessible('BIGSdb_12345'), 'Missing membership resource rejected' );
 	is( $plugin->{'datastore'}->{'visibility_queries'} // 0, 0, 'No visibility query for missing membership' );
 };
+subtest 'No implicit locus selection' => sub {
+	my $plugin = make_plugin();
+	my $loci   = [qw(first_locus second_locus)];
+	ok( !defined $plugin->_get_selected_locus($loci),     'Missing locus does not select first locus' );
+	ok( !defined scalar $plugin->{'cgi'}->param('locus'), 'No implicit locus added to CGI parameters' );
+};
+subtest 'Empty locus selection' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'cgi'}->param( locus => q() );
+	ok( !defined $plugin->_get_selected_locus( [qw(first_locus second_locus)] ),
+		'Empty locus does not select first locus' );
+};
+subtest 'Explicit locus selection' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'cgi'}->param( locus => 'second_locus' );
+	is( $plugin->_get_selected_locus( [qw(first_locus second_locus)] ), 'second_locus', 'Explicit locus retained' );
+};
+subtest 'Explicit common name locus selection' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'cgi'}->param( locus => 'test_locus' );
+	is( $plugin->_get_selected_locus( ['cn_test_locus'] ), 'test_locus', 'Underlying locus identifier returned' );
+	is( scalar $plugin->{'cgi'}->param('locus'), 'cn_test_locus', 'Display identifier retained in CGI parameters' );
+};
+subtest 'Invalid locus does not fall back to first locus' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'cgi'}->param( locus => 'unavailable_locus' );
+	ok( !defined $plugin->_get_selected_locus( [qw(first_locus second_locus)] ), 'Unavailable locus rejected' );
+};
+subtest 'Initial page does not perform analysis' => sub {
+	foreach my $dbtype (qw(sequences isolates)) {
+		my $plugin = make_plugin();
+		$plugin->{'system'}->{'dbtype'} = $dbtype;
+		my $html = q();
+		{
+			no warnings 'redefine';
+			local *BIGSdb::Plugins::LocusExplorer::_run_isolate_analysis = sub {
+				fail('Isolate analysis must not run without a locus');
+				return;
+			};
+			local *BIGSdb::Plugins::LocusExplorer::_run_allele_analysis = sub {
+				fail('Allele analysis must not run without a locus');
+				return;
+			};
+			local *MockAsyncDatastore::get_locus_info = sub {
+				fail('Locus metadata must not be retrieved without a locus');
+				return;
+			};
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->run;
+		}
+		like( $html, qr/locus_explorer_initial_form/x, "Initial selection form displayed for $dbtype" );
+		like( $html, qr/Select\ a\ locus\.\.\./x,      "Locus placeholder displayed for $dbtype" );
+		unlike( $html, qr/locus_explorer_form/x, "Analytical form not displayed for $dbtype" );
+	}
+};
+subtest 'Initial selection preserves originating query' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $q      = $plugin->{'cgi'};
+	$q->param( query_file => 'BIGSdb123.txt' );
+	$q->param( selection  => 'query' );
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->run;
+	}
+	like( $html, qr/name="query_file"[^>]*value="BIGSdb123\.txt"/x, 'Originating query file preserved' );
+	like( $html, qr/name="selection"[^>]*value="query"/x,           'Query selection mode preserved' );
+	is( $plugin->{'datastore'}->{'visibility_queries'} // 0,
+		0, 'No isolate visibility validation before locus selection' );
+	is( $plugin->{'datastore'}->{'current_isolate_queries'} // 0,
+		0, 'No current isolate retrieval before locus selection' );
+};
 done_testing;

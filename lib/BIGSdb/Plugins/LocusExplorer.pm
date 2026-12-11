@@ -117,6 +117,18 @@ sub get_plugin_javascript {
 	my $buffer = <<'END';
 
 $(function () {
+	var $initialForm = $('#locus_explorer_initial_form');
+
+	if ($initialForm.length) {
+		$initialForm.find('#locus').select2({
+			width: '100%',
+			dropdownAutoWidth: true
+		}).on('change', function () {
+			if ($(this).val()) {
+				$('#locus_explorer_start').trigger('click');
+			}
+		});
+	}
 	var $form = $('#locus_explorer_form');
 	if ($form.length) {
 		$('#locus').select2({
@@ -461,6 +473,15 @@ sub run {
 		$self->print_bad_status( { message => q(No loci have been defined for this database.) } );
 		return;
 	}
+	my $requested_locus = $q->param('locus');
+if ( !defined $requested_locus || !length $requested_locus ) {
+	if ( $function eq 'siteExplorer' ) {
+		$self->print_bad_status( { message => q(No locus selected.), navbar => 1 } );
+		return;
+	}
+	$self->_print_initial_locus_selection( $display_loci, $cleaned );
+	return;
+}
 	my $locus = $self->_get_selected_locus($display_loci);
 	if ( !defined $locus ) {
 		$self->print_bad_status( { message => q(Invalid locus selected.), navbar => 1 } );
@@ -675,7 +696,8 @@ sub _dispatch_isolate_analysis {
 sub _get_selected_locus {
 	my ( $self, $display_loci ) = @_;
 	my $q         = $self->{'cgi'};
-	my $requested = $q->param('locus') // $display_loci->[0];
+	my $requested = $q->param('locus');
+	return if !defined $requested || !length $requested;
 	foreach my $display_locus (@$display_loci) {
 		my $locus = $display_locus;
 		$locus =~ s/^cn_//x;
@@ -2496,6 +2518,44 @@ sub _write_analysis_fasta {
 		}
 	}
 	return 1;
+}
+
+sub _print_initial_locus_selection {
+	my ( $self, $display_loci, $cleaned ) = @_;
+	my $q = $self->{'cgi'};
+	say q(<div class="box locus_explorer_selection" id="queryform">);
+	say $q->start_form( -id => 'locus_explorer_initial_form' );
+	$q->param( function => 'snp' );
+	say $q->hidden($_) foreach qw(db page name function);
+
+	foreach my $field (
+		qw(query_file list_file selection isolate_paste_list
+		  allele_paste_list sequence_source exclude_incompletes)
+	  )
+	{
+		say $q->hidden($field) if defined scalar $q->param($field);
+	}
+	say $q->hidden('allele_ids') if defined scalar $q->param('allele_ids');
+
+	say q(<div class="le_form_grid">);
+	say q(<div class="le_form_field">);
+	say q(<label for="locus">Locus</label>);
+	say $q->popup_menu(
+		-name     => 'locus',
+		-id       => 'locus',
+		-values   => [ q(), @$display_loci ],
+		-labels   => { %$cleaned, q() => 'Select a locus...' },
+		-default  => q(),
+		-override => 1,
+		-required => 1
+	);
+	say q(</div></div>);
+	say q(<p>Select a locus to explore its sequence diversity and characteristics.</p>);
+	say q(<button type="submit" class="small_submit" id="locus_explorer_start">);
+	say q(<span class="fas fa-search" aria-hidden="true"></span> Explore locus</button>);
+	say $q->end_form;
+	say q(</div>);
+	return;
 }
 
 sub _print_interface {
