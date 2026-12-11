@@ -177,6 +177,7 @@ $(function () {
 		});
 	}
 	BIGSdbLocusExplorer.initialise();
+	function initialise_analysis_polling() {
 	var $wait = $('#locus_alignment_wait');
 
 	if (!$wait.length) {
@@ -278,9 +279,13 @@ $(function () {
 			timeout: 60000
 		}).done(function (html) {
 			stop_polling();
+			$(window).off('pagehide.leAnalysisPolling');
+		
 			$results.replaceWith(html);
 			$('table.tablesorter').tablesorter();
 			BIGSdbLocusExplorer.initialise();
+		
+			initialise_analysis_polling();
 		}).fail(function () {
 			show_error('Unable to retrieve the analysis results.', true);
 		});
@@ -350,7 +355,8 @@ $(function () {
 		poll();
 	});
 
-	$(window).on('pagehide', function () {
+	$(window).off('pagehide.leAnalysisPolling')
+	.on('pagehide.leAnalysisPolling', function () {
 		stop_polling();
 
 		if (request) {
@@ -359,6 +365,9 @@ $(function () {
 	});
 
 	schedule_poll();
+	}
+		
+	initialise_analysis_polling();
 });
 END
 	return $buffer;
@@ -1213,8 +1222,10 @@ sub _start_alignment {
 		owner_type   => $owner->{'type'}
 	};
 	if ( $context->{'dataset'} ) {
-		$params->{'dataset_type'}    = 'isolate_sequences';
-		$params->{'dataset_version'} = 2;
+		$params->{'dataset_type'}       = 'isolate_sequences';
+		$params->{'dataset_version'}    = 2;
+		$params->{'acquisition_job_id'} = $context->{'dataset'}->{'job_id'}
+		  if defined $context->{'dataset'}->{'job_id'};
 	}
 	$params->{'owner_digest'} = $owner->{'digest'}
 	  if $owner->{'type'} eq 'session';
@@ -1250,7 +1261,12 @@ sub _start_alignment {
 	if ( $job->{'status'} =~ /\Arejected\s+-\s+duplicate\s+job\s+\(([^)]+)\)\z/x ) {
 		return if $self->_reuse_alignment( $submission, $count );
 	}
-	$self->_print_alignment_wait( $job_id, $count );
+	$self->_print_alignment_wait(
+		$job_id, $count,
+		{
+			isolate_alignment => $context->{'dataset'} ? 1 : 0
+		}
+	);
 	return;
 }
 
@@ -1259,8 +1275,10 @@ sub _get_alignment_submission_data {
 	my $data = { input => $records };
 	if ( $context->{'dataset'} ) {
 		my $dataset = $context->{'dataset'};
-		$data->{'membership'}       = $dataset->{'membership'};
 		$data->{'dataset_metadata'} = $self->_get_dataset_metadata($dataset);
+		if ( !defined $dataset->{'job_id'} ) {
+			$data->{'membership'} = $dataset->{'membership'};
+		}
 	}
 	return $data;
 }
@@ -1314,13 +1332,28 @@ sub _get_authorised_sequence_job {
 }
 
 sub _get_authorised_alignment_job {
-	my ( $self, $job_id ) = @_;
+	my ( $self, $job_id, $options ) = @_;
+	$options //= {};
 	my $task = $self->_get_authorised_sequence_job( $job_id, 'SequenceAlignment' );
 	return if !$task;
 	if ( ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
 		return if ( $task->{'params'}->{'dataset_version'} // q() ) ne '2';
 		return if !$self->_is_isolate_database;
-		return if !$self->_is_isolate_alignment_accessible($job_id);
+		my $acquisition_id = $task->{'params'}->{'acquisition_job_id'};
+		if ( defined $acquisition_id ) {
+			my $acquisition = $self->_get_authorised_acquisition_job($acquisition_id);
+			return if !$acquisition;
+			return if $acquisition->{'job'}->{'status'} ne 'finished';
+			foreach my $key (qw(locus data_type)) {
+				return
+				  if ( $task->{'params'}->{$key} // q() ) ne ( $acquisition->{'params'}->{$key} // q() );
+			}
+			if ( !$options->{'status_only'} ) {
+				return if !$self->_get_acquisition_metadata( $acquisition_id, $acquisition );
+			}
+		} else {
+			return if !$self->_is_isolate_alignment_accessible($job_id);
+		}
 	}
 	return $task;
 }
@@ -1432,7 +1465,7 @@ sub _analysis_status {
 		say encode_json( $self->_get_alignment_status( $job_id, $task, { acquisition => 1 } ) );
 		return;
 	}
-	$task = $self->_get_authorised_alignment_job($job_id);
+	$task = $self->_get_authorised_alignment_job( $job_id, { status_only => 1 } );
 	say encode_json( $self->_get_alignment_status( $job_id, $task ) );
 	return;
 }
@@ -1501,8 +1534,9 @@ sub _analysis_results {
 
 sub _print_completed_alignment {
 	my ( $self, $job_id, $task ) = @_;
-	return
-	  if ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences';
+	if ( ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
+		return $self->_print_completed_isolate_alignment( $job_id, $task );
+	}
 	my $operation = $task->{'params'}->{'operation'} // 'align';
 	return $self->_print_completed_translation( $job_id, $task )
 	  if $operation eq 'translate';
@@ -1523,6 +1557,38 @@ sub _print_completed_alignment {
 			sites  => $sites
 		}
 	);
+	return 1;
+}
+
+sub _get_isolate_alignment_sites {
+	my ( $self, $job_id, $weighting ) = @_;
+	my $key =
+	  $weighting eq 'distinct_sequences'
+	  ? 'unique_site_stats'
+	  : 'site_stats';
+	my $sites = $self->{'jobManager'}->get_job_data( $job_id, $key );
+	return if ref $sites ne 'ARRAY' || !@$sites;
+	return $sites;
+}
+
+sub _print_completed_isolate_alignment {
+	my ( $self, $job_id, $task ) = @_;
+	my $params = $task->{'params'};
+	return if ( $params->{'operation'} // 'align' ) ne 'align';
+	my $weighting = $self->_get_isolate_weighting;
+	my $sites     = $self->_get_isolate_alignment_sites( $job_id, $weighting );
+	return if !$sites;
+	my $summary = get_alignment_summary( $sites, { data_type => $params->{'data_type'} } );
+	$self->_print_variation_summary(
+		$params->{'locus'},
+		$summary,
+		{
+			isolate_dataset => 1,
+			weighting       => $weighting
+		}
+	);
+	$self->_print_isolate_variation_charts( $sites, $params->{'data_type'} );
+	$self->_print_isolate_variation_downloads( $sites, $weighting );
 	return 1;
 }
 
@@ -1565,6 +1631,9 @@ sub _print_completed_acquisition {
 	my $analysis = $self->_get_requested_analysis($analyses);
 	if ( $analysis eq 'overview' ) {
 		$self->_print_isolate_overview($dataset);
+	} elsif ( $analysis eq 'snp' ) {
+		$context->{'dataset'} = $dataset;
+		$self->_start_alignment( $context, $dataset->{'records'} );
 	} else {
 		$self->print_bad_status(
 			{
@@ -1610,7 +1679,14 @@ sub _reuse_alignment {
 			next;
 		}
 		if ( $status eq 'started' || $status eq 'submitted' ) {
-			$self->_print_alignment_wait( $job_id, $count );
+			$self->_print_alignment_wait(
+				$job_id, $count,
+				{
+					isolate_alignment => ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences'
+					? 1
+					: 0
+				}
+			);
 			return 1;
 		}
 	}
@@ -1620,7 +1696,10 @@ sub _reuse_alignment {
 sub _print_alignment_wait {
 	my ( $self, $job_id, $count, $options ) = @_;
 	$options //= {};
-	my $unit = $options->{'acquisition'} ? 'isolates' : 'allele sequences';
+	my $unit =
+		$options->{'acquisition'}       ? 'isolates'
+	  : $options->{'isolate_alignment'} ? 'distinct sequences'
+	  :                                   'allele sequences';
 	say q(<div class="box" id="locus_alignment_results">);
 	say qq(<div id="locus_alignment_wait" data-job-id="$job_id" ) . qq(data-instance="$self->{'instance'}">);
 	say q(<div style="display:flex;align-items:center;gap:1.5em;padding:1em">);
@@ -1679,11 +1758,19 @@ sub _print_variation_results {
 }
 
 sub _print_variation_summary {
-	my ( $self, $locus, $summary ) = @_;
-	my $cleaned = $self->clean_locus($locus);
-	my $length  = $summary->{'alignment_length'};
-	my @items   = (
-		[ 'Allele definitions',           $summary->{'sequence_count'} ],
+	my ( $self, $locus, $summary, $options ) = @_;
+	$options //= {};
+	my $cleaned     = $self->clean_locus($locus);
+	my $length      = $summary->{'alignment_length'};
+	my $count_label = 'Allele definitions';
+	if ( $options->{'isolate_dataset'} ) {
+		$count_label =
+		  $options->{'weighting'} eq 'distinct_sequences'
+		  ? 'Distinct sequences'
+		  : 'Allele occurrences';
+	}
+	my @items = (
+		[ $count_label,                   $summary->{'sequence_count'} ],
 		[ 'Alignment positions',          $length ],
 		[ 'Substitution-polymorphic',     $summary->{'substitution_polymorphic'} ],
 		[ 'Fully conserved',              $summary->{'fully_conserved'} ],
@@ -1698,9 +1785,16 @@ sub _print_variation_summary {
 	say q(<div class="box">);
 	say qq(<h3>$cleaned</h3>);
 	$self->_print_metrics( \@items );
-	say q(<p class="comment">Statistics describe the selected allele definitions, )
-	  . q(not isolate frequencies. Position categories may overlap. )
-	  . q(Mean statistics exclude positions where the metric is undefined.</p>);
+	if ( $options->{'isolate_dataset'} ) {
+		my $description =
+		  $options->{'weighting'} eq 'distinct_sequences'
+		  ? 'Each distinct sequence contributes equally.'
+		  : 'Statistics are weighted by allele designation occurrences.';
+		say qq(<p class="comment">$description );
+	} else {
+		say q(<p class="comment">Statistics describe the selected allele definitions, not isolate frequencies. );
+	}
+	say q(Position categories may overlap. ) . q(Mean statistics exclude positions where the metric is undefined.</p>);
 	say q(</div>);
 	return;
 }
@@ -2734,6 +2828,66 @@ sub _print_overview_downloads {
 	return;
 }
 
+sub _get_isolate_variation_chart_data {
+	my ( $self, $sites, $data_type ) = @_;
+	my @metrics = (
+		[ 'entropy',              'Shannon entropy',      'Entropy (bits)' ],
+		[ 'diversity',            'Pairwise diversity',   'Diversity' ],
+		[ 'conservation',         'Conservation',         'Proportion' ],
+		[ 'coverage',             'Coverage',             'Proportion' ],
+		[ 'gap_proportion',       'Gap proportion',       'Proportion' ],
+		[ 'ambiguous_proportion', 'Ambiguous proportion', 'Proportion' ]
+	);
+	push @metrics, [ 'stop_proportion', 'Stop proportion', 'Proportion' ]
+	  if $data_type eq 'peptide';
+	my @charts;
+	foreach my $metric (@metrics) {
+		my ( $key, $title, $label ) = @$metric;
+		my @data = map { { label => "$_->{'position'}", value => $_->{$key} } } @$sites;
+		push @charts,
+		  {
+			id      => "isolate_variation_$key",
+			title   => $title,
+			x_label => 'Alignment position',
+			y_label => $label,
+			type    => 'line',
+			data    => \@data
+		  };
+	}
+	return \@charts;
+}
+
+sub _print_isolate_variation_charts {
+	my ( $self, $sites, $data_type ) = @_;
+	my $charts = $self->_get_isolate_variation_chart_data( $sites, $data_type );
+	$self->_print_overview_charts($charts);
+	return;
+}
+
+sub _print_isolate_variation_downloads {
+	my ( $self, $sites, $weighting ) = @_;
+	return if !@$sites;
+	my $prefix = BIGSdb::Utils::get_random();
+	my $label =
+	  $weighting eq 'distinct_sequences'
+	  ? 'distinct sequences'
+	  : 'allele occurrences';
+	my $text_files = [
+		{
+			filename => "${prefix}_positions.txt",
+			label    => "Alignment position statistics ($label)",
+			rows     => $self->_get_variation_statistics_rows($sites)
+		},
+		{
+			filename => "${prefix}_residues.txt",
+			label    => "Residue counts by position ($label)",
+			rows     => $self->_get_variation_residue_rows($sites)
+		}
+	];
+	$self->_print_analysis_downloads( [], $text_files );
+	return;
+}
+
 sub _get_overview_summary_rows {
 	my ( $self, $context, $stats ) = @_;
 	my @rows = ( [ 'Statistic', 'Value' ], [ 'Locus', $context->{'locus'} ] );
@@ -2933,7 +3087,7 @@ sub _get_isolate_weighting {
 sub _print_isolate_weighting {
 	my ($self) = @_;
 	my $q = $self->{'cgi'};
-	say q(<div class="le_form_grid">);
+	say q(<div class="le_form_grid le_weighting_options">);
 	say q(<div class="le_form_field">);
 	say q(<label for="weighting">Weighting</label>);
 	say $q->popup_menu(
@@ -3849,7 +4003,11 @@ sub _get_alignment_digest {
 		my $dataset = $context->{'dataset'};
 		$data->{'dataset_type'}     = 'isolate_sequences';
 		$data->{'dataset_metadata'} = $self->_get_dataset_metadata($dataset);
-		$data->{'membership'}       = $dataset->{'membership'};
+		if ( defined $dataset->{'job_id'} ) {
+			$data->{'acquisition_job_id'} = $dataset->{'job_id'};
+		} else {
+			$data->{'membership'} = $dataset->{'membership'};
+		}
 	}
 	my $json = JSON->new->canonical->utf8->encode($data);
 	return sha256_hex($json);

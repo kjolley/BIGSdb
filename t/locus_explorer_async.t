@@ -2164,4 +2164,166 @@ subtest 'Acquisition waiting panel formats isolate count' => sub {
 	like( $html, qr/100,000\ isolates\ selected/x, 'Waiting panel isolate count formatted' );
 	like( $html, qr/data-job-id="BIGSdb_12345"/x,  'Job identifier unchanged' );
 };
+subtest 'Acquired isolate alignment references acquisition resource' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $dataset = make_isolate_dataset();
+	$dataset->{'job_id'} = 'BIGSdb_12345';
+	my $context = {
+		locus      => 'test_locus',
+		locus_info => { data_type => 'DNA' },
+		dataset    => $dataset
+	};
+	my $data = $plugin->_get_alignment_submission_data( $context, $dataset->{'records'} );
+	is_deeply( $data->{'input'}, $dataset->{'records'}, 'Original weighted records submitted' );
+	ok( !exists $data->{'membership'}, 'Membership not duplicated in alignment job' );
+	is( $data->{'dataset_metadata'}->{'dataset_type'}, 'isolate_sequences', 'Dataset type retained' );
+};
+subtest 'Isolate alignment fingerprint independent of weighting' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $dataset = make_isolate_dataset();
+	$dataset->{'job_id'} = 'BIGSdb_12345';
+	my $context = {
+		locus      => 'test_locus',
+		locus_info => { data_type => 'DNA' },
+		dataset    => $dataset,
+		weighting  => 'occurrences'
+	};
+	my $first = $plugin->_get_alignment_digest( $context, $dataset->{'records'} );
+	$context->{'weighting'} = 'distinct_sequences';
+	is( $plugin->_get_alignment_digest( $context, $dataset->{'records'} ),
+		$first, 'Weighting does not change alignment fingerprint' );
+	$dataset->{'job_id'} = 'BIGSdb_67890';
+	isnt( $plugin->_get_alignment_digest( $context, $dataset->{'records'} ),
+		$first, 'New acquisition changes alignment fingerprint' );
+};
+subtest 'Isolate alignment site statistics selected by weighting' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $job_id  = 'BIGSdb_12345';
+	my $records = [
+		{ id => 'sequence_1', sequence => 'AAAA', weight => 9 },
+		{ id => 'sequence_2', sequence => 'GAAA', weight => 1 }
+	];
+	my $unique_records = [ map { +{ %$_, weight => 1 } } @$records ];
+	my $manager        = $plugin->{'jobManager'};
+	$manager->{'data'}->{$job_id}->{'site_stats'} =
+	  get_site_stats( $records, { data_type => 'DNA' } );
+	$manager->{'data'}->{$job_id}->{'unique_site_stats'} =
+	  get_site_stats( $unique_records, { data_type => 'DNA' } );
+	my $weighted = $plugin->_get_isolate_alignment_sites( $job_id, 'occurrences' );
+	my $unique   = $plugin->_get_isolate_alignment_sites( $job_id, 'distinct_sequences' );
+	is( $weighted->[0]->{'sequence_count'}, 10, 'Ten allele occurrences' );
+	is( $unique->[0]->{'sequence_count'},   2,  'Two distinct sequences' );
+	is_deeply( $weighted->[0]->{'counts'}, { A => 9, G => 1 }, 'Occurrence weighted residue counts' );
+	is_deeply( $unique->[0]->{'counts'},   { A => 1, G => 1 }, 'Distinct sequence residue counts' );
+};
+subtest 'Missing isolate alignment statistics rejected' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $job_id = 'BIGSdb_12345';
+	foreach my $value ( undef, [], {} ) {
+		$plugin->{'jobManager'}->{'data'}->{$job_id}->{'unique_site_stats'} =
+		  $value;
+		ok( !$plugin->_get_isolate_alignment_sites( $job_id, 'distinct_sequences' ),
+			'Invalid statistics resource rejected' );
+	}
+};
+subtest 'Completed acquisition starts isolate Variation' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	$plugin->{'config'}->{'jobs_db'}    = 'test_jobs';
+	$plugin->{'config'}->{'mafft_path'} = '/usr/bin/mafft';
+	$plugin->{'cgi'}->param( analysis => 'snp' );
+	my $html = q();
+	my $submitted;
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::LocusExplorer::_start_alignment = sub {
+			my ( $self, $context, $records ) = @_;
+			$submitted = {
+				context => $context,
+				records => $records
+			};
+			return;
+		};
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_completed_acquisition( $job_id, $task );
+	}
+	ok( $submitted, 'Alignment initiated' );
+	is( $submitted->{'context'}->{'dataset'}->{'job_id'}, $job_id, 'Acquisition resource retained' );
+	is( $submitted->{'records'}->[0]->{'weight'},         2,       'Original occurrence weight retained' );
+	ok( !exists $submitted->{'context'}->{'dataset'}->{'membership'}, 'Membership not decoded' );
+};
+
+sub make_acquired_alignment_plugin {
+	my ( $plugin, $acquisition_id ) = make_acquisition_plugin('finished');
+	my $manager      = $plugin->{'jobManager'};
+	my $alignment_id = 'BIGSdb_67890';
+	$manager->{'jobs'}->{$alignment_id} = {
+		%{ $manager->{'jobs'}->{$acquisition_id} },
+		id     => $alignment_id,
+		module => 'SequenceAlignment'
+	};
+	$manager->{'params'}->{$alignment_id} = {
+		%{ $manager->{'params'}->{$acquisition_id} },
+		acquisition_job_id => $acquisition_id,
+		input_digest       => 'test_alignment_digest'
+	};
+	return ( $plugin, $alignment_id, $acquisition_id );
+}
+subtest 'Isolate alignment authorised through acquisition' => sub {
+	my ( $plugin, $alignment_id ) = make_acquired_alignment_plugin();
+	ok( $plugin->_get_authorised_alignment_job($alignment_id), 'Alignment with accessible acquisition accepted' );
+	is( $plugin->{'datastore'}->{'visibility_count_queries'}, 1, 'Complete acquisition selection validated' );
+};
+subtest 'Isolate alignment rejected after acquisition visibility changes' => sub {
+	my ( $plugin, $alignment_id ) = make_acquired_alignment_plugin();
+	$plugin->{'datastore'}->{'isolates'} = [ 1, 2 ];
+	ok( !$plugin->_get_authorised_alignment_job($alignment_id), 'Alignment rejected after loss of isolate access' );
+};
+subtest 'Isolate alignment rejected when acquisition expires' => sub {
+	my ( $plugin, $alignment_id, $acquisition_id ) = make_acquired_alignment_plugin();
+	delete $plugin->{'jobManager'}->{'jobs'}->{$acquisition_id};
+	ok( !$plugin->_get_authorised_alignment_job($alignment_id), 'Alignment cannot outlive its acquisition resource' );
+};
+subtest 'Isolate alignment rejected for incompatible acquisition locus' => sub {
+	my ( $plugin, $alignment_id, $acquisition_id ) = make_acquired_alignment_plugin();
+	$plugin->{'jobManager'}->{'params'}->{$acquisition_id}->{'locus'} =
+	  'different_locus';
+	ok( !$plugin->_get_authorised_alignment_job($alignment_id), 'Incompatible acquisition rejected' );
+};
+subtest 'Isolate alignment polling avoids visibility query' => sub {
+	my ( $plugin, $alignment_id ) = make_acquired_alignment_plugin();
+	ok( $plugin->_get_authorised_alignment_job( $alignment_id, { status_only => 1 } ), 'Status request authorised' );
+	is( $plugin->{'datastore'}->{'visibility_count_queries'} // 0,
+		0, 'No isolate visibility query during status polling' );
+};
+subtest 'Weighted isolate variation chart data' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $sites  = get_site_stats(
+		[
+			{ id => 'sequence_1', sequence => 'AAAA', weight => 9 },
+			{ id => 'sequence_2', sequence => 'GAAA', weight => 1 }
+		],
+		{ data_type => 'DNA' }
+	);
+	my $charts = $plugin->_get_isolate_variation_chart_data( $sites, 'DNA' );
+	my %charts = map { $_->{'id'} => $_ } @$charts;
+	is( scalar @$charts, 6, 'Six nucleotide variation metrics' );
+	is(
+		$charts{'isolate_variation_entropy'}->{'data'}->[0]->{'value'},
+		$sites->[0]->{'entropy'},
+		'Weighted entropy retained'
+	);
+	is(
+		$charts{'isolate_variation_diversity'}->{'data'}->[0]->{'value'},
+		$sites->[0]->{'diversity'},
+		'Weighted diversity retained'
+	);
+	is(
+		$charts{'isolate_variation_coverage'}->{'data'}->[0]->{'label'},
+		'1',
+		'Alignment position retained'
+	);
+	ok( !exists $charts{'isolate_variation_stop_proportion'}, 'No stop proportion chart for DNA' );
+};
 done_testing;

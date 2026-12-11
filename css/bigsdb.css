@@ -3719,6 +3719,11 @@ button.plugin:hover {
 	min-height: 6em;
 }
 
+.le_weighting_options {
+	margin-top: 1em;
+	margin-bottom: 0.5em;
+}
+
 /* Match Select2 to the native selection control. */
 
 .le_form_field .select2-container {
