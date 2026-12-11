@@ -171,6 +171,10 @@ $(function () {
 
 			$('#locus_explorer_apply').trigger('click');
 		});
+		$('#weighting').on('change', function () {
+			$form.find('button[name="analysis"][aria-current="page"]')
+				.trigger('click');
+		});
 	}
 	BIGSdbLocusExplorer.initialise();
 	var $wait = $('#locus_alignment_wait');
@@ -200,13 +204,27 @@ $(function () {
 	}, 1000);
 
 	function get_parameters(action) {
-		return {
+		var parameters = {
 			db: instance,
 			page: 'plugin',
 			name: 'LocusExplorer',
 			function: action,
 			job_id: jobId
 		};
+	
+		if ($('#weighting').length) {
+			parameters.weighting = $('#weighting').val();
+		}
+	
+		var analysis = $('#locus_explorer_form')
+			.find('button[name="analysis"][aria-current="page"]')
+			.val();
+	
+		if (analysis) {
+			parameters.analysis = analysis;
+		}
+	
+		return parameters;
 	}
 
 	function stop_polling() {
@@ -866,9 +884,19 @@ sub _format_overview_value {
 
 sub _get_overview_summary {
 	my ( $self, $context, $stats ) = @_;
-	my $dna     = $context->{'locus_info'}->{'data_type'} eq 'DNA';
-	my $unit    = $dna ? 'bp' : 'aa';
-	my @summary = ( [ 'Selected alleles', $stats->{'record_count'} ], [ 'Sequence type', $dna ? 'DNA' : 'Peptide' ] );
+	my $dna  = $context->{'locus_info'}->{'data_type'} eq 'DNA';
+	my $unit = $dna ? 'bp' : 'aa';
+	my @summary;
+	if ( $context->{'dataset'} ) {
+		my $label =
+		  $context->{'weighting'} eq 'distinct_sequences'
+		  ? 'Distinct sequences analysed'
+		  : 'Allele occurrences analysed';
+		push @summary, [ $label, $stats->{'sequence_count'} ];
+	} else {
+		push @summary, [ 'Selected alleles', $stats->{'record_count'} ];
+	}
+	push @summary, [ 'Sequence type', $dna ? 'DNA' : 'Peptide' ];
 	if ($dna) {
 		push @summary, [ 'Coding sequence', $context->{'locus_info'}->{'coding_sequence'} ? 'Yes' : 'No' ];
 	}
@@ -884,11 +912,14 @@ sub _get_overview_summary {
 	}
 	if ($dna) {
 		my @gc_fields = (
-			[ 'Mean allele GC content',   'mean_gc_proportion' ],
-			[ 'Median allele GC content', 'median_gc_proportion' ],
-			[ 'Minimum GC content',       'min_gc_proportion' ],
-			[ 'Maximum GC content',       'max_gc_proportion' ],
-			[ 'Aggregate GC content',     'gc_proportion' ]
+			[ $context->{'dataset'} ? 'Mean sequence GC content' : 'Mean allele GC content', 'mean_gc_proportion' ],
+			[
+				$context->{'dataset'} ? 'Median sequence GC content' : 'Median allele GC content',
+				'median_gc_proportion'
+			],
+			[ 'Minimum GC content',   'min_gc_proportion' ],
+			[ 'Maximum GC content',   'max_gc_proportion' ],
+			[ 'Aggregate GC content', 'gc_proportion' ]
 		);
 		foreach my $field (@gc_fields) {
 			push @summary,
@@ -903,7 +934,14 @@ sub _get_overview_summary {
 				)
 			  ];
 		}
-		push @summary, [ 'Alleles with calculable GC content', $stats->{'gc_sequence_count'} ];
+		my $gc_label = 'Alleles with calculable GC content';
+		if ( $context->{'dataset'} ) {
+			$gc_label =
+			  $context->{'weighting'} eq 'distinct_sequences'
+			  ? 'Distinct sequences with calculable GC content'
+			  : 'Allele occurrences with calculable GC content';
+		}
+		push @summary, [ $gc_label, $stats->{'gc_sequence_count'} ];
 	}
 	push @summary, [ 'Ambiguous residues', $stats->{'ambiguous_count'} ];
 	if ( !$dna ) {
@@ -933,7 +971,7 @@ sub _print_overview_summary {
 sub _format_metric_value {
 	my ( $self, $value ) = @_;
 	return '-' if !defined $value;
-	if ( $value =~ /\A([+-]?[0-9]+)(\.[0-9]+)?(%)?\z/x ) {
+	if ( $value =~ /\A([+-]?[0-9]+)(\.[0-9]+)?(%|\x20bp|\x20aa)?\z/x ) {
 		my ( $integer, $fraction, $suffix ) = ( $1, $2, $3 );
 		return BIGSdb::Utils::commify($integer) . ( $fraction // q() ) . ( $suffix // q() );
 	}
@@ -959,6 +997,13 @@ sub _print_metrics {
 sub _get_overview_chart_data {
 	my ( $self, $context, $records, $stats ) = @_;
 	my @charts;
+	my $count_label = 'Alleles';
+	if ( $context->{'dataset'} ) {
+		$count_label =
+		  $context->{'weighting'} eq 'distinct_sequences'
+		  ? 'Distinct sequences'
+		  : 'Allele occurrences';
+	}
 	if ( $stats->{'min_length'} != $stats->{'max_length'} ) {
 		my $unit =
 		  $context->{'locus_info'}->{'data_type'} eq 'DNA'
@@ -969,7 +1014,7 @@ sub _get_overview_chart_data {
 			id      => 'locus_length_chart',
 			title   => 'Sequence length distribution',
 			x_label => "Sequence length ($unit)",
-			y_label => 'Alleles',
+			y_label => $count_label,
 			type    => 'bar',
 			data    => get_length_histogram( $stats->{'length_counts'} )
 		  };
@@ -980,7 +1025,7 @@ sub _get_overview_chart_data {
 			id      => 'locus_gc_chart',
 			title   => 'GC content distribution',
 			x_label => 'GC content (%)',
-			y_label => 'Alleles',
+			y_label => $count_label,
 			type    => 'bar',
 			data    => $self->_get_gc_histogram($stats)
 		  };
@@ -996,7 +1041,10 @@ sub _get_overview_chart_data {
 			data    => $self->_get_composition_data( $context, $stats )
 		  };
 	}
-	my $growth = $self->_get_registration_data($records);
+	my $growth =
+	  $context->{'dataset'}
+	  ? []
+	  : $self->_get_registration_data($records);
 	if (@$growth) {
 		push @charts,
 		  {
@@ -1340,6 +1388,42 @@ sub _get_acquired_dataset {
 	return $dataset;
 }
 
+sub _get_weighted_dataset_records {
+	my ( $self, $dataset, $weighting ) = @_;
+	my $records = $dataset->{'records'};
+	if ( $weighting eq 'distinct_sequences' ) {
+		return [ map { +{ %$_, weight => 1 } } @$records ];
+	}
+	return $records;
+}
+
+sub _get_isolate_overview_data {
+	my ( $self, $dataset, $weighting ) = @_;
+	my $records = $self->_get_weighted_dataset_records( $dataset, $weighting );
+	return if !@$records;
+	my $locus_info =
+	  $self->{'datastore'}->get_locus_info( $dataset->{'locus'} );
+	return if !$locus_info;
+	my $context = {
+		locus      => $dataset->{'locus'},
+		locus_info => $locus_info,
+		dataset    => $dataset,
+		weighting  => $weighting
+	};
+	my $stats = get_sequence_stats(
+		$records,
+		{
+			data_type => $dataset->{'data_type'}
+		}
+	);
+	my $charts = $self->_get_overview_chart_data( $context, $records, $stats );
+	return {
+		context => $context,
+		stats   => $stats,
+		charts  => $charts
+	};
+}
+
 sub _analysis_status {
 	my ($self) = @_;
 	my $job_id = $self->{'cgi'}->param('job_id');
@@ -1442,15 +1526,51 @@ sub _print_completed_alignment {
 	return 1;
 }
 
+sub _print_isolate_overview {
+	my ( $self, $dataset ) = @_;
+	my $weighting = $self->_get_isolate_weighting;
+	my $overview  = $self->_get_isolate_overview_data( $dataset, $weighting );
+	return if !$overview;
+	my $description =
+	  $weighting eq 'distinct_sequences'
+	  ? 'Each distinct sequence contributes equally to the analysis.'
+	  : 'Statistics are weighted by the number of allele designation occurrences.';
+	say q(<div class="box" id="isolate_overview_summary">);
+	say q(<h2>Sequence characteristics</h2>);
+	say qq(<p class="comment">$description</p>);
+	$self->_print_overview_summary( $overview->{'context'}, $overview->{'stats'} );
+	say q(</div>);
+	$self->_print_overview_charts( $overview->{'charts'} );
+	return 1;
+}
+
 sub _print_completed_acquisition {
 	my ( $self, $job_id, $task, $options ) = @_;
 	$options //= {};
-	my $metadata = $self->_get_acquisition_metadata( $job_id, $task );
-	return if !$metadata;
+	my $dataset = $self->_get_acquired_dataset( $job_id, $task );
+	return if !$dataset;
 	$self->_print_acquisition_provenance( $task, $options );
-	$self->_print_isolate_dataset_summary($metadata);
-	if ( !$metadata->{'counts'}->{'distinct_sequences'} ) {
+	$self->_print_isolate_dataset_summary($dataset);
+	if ( !@{ $dataset->{'records'} } ) {
 		$self->print_bad_status( { message => q(No sequences are available for the selected locus and isolates.) } );
+		return 1;
+	}
+	my $locus_info =
+	  $self->{'datastore'}->get_locus_info( $dataset->{'locus'} );
+	my $context = {
+		locus      => $dataset->{'locus'},
+		locus_info => $locus_info
+	};
+	my $analyses = $self->_get_available_isolate_analyses($context);
+	my $analysis = $self->_get_requested_analysis($analyses);
+	if ( $analysis eq 'overview' ) {
+		$self->_print_isolate_overview($dataset);
+	} else {
+		$self->print_bad_status(
+			{
+				message => q(This isolate analysis is not yet available.)
+			}
+		);
 	}
 	return 1;
 }
@@ -2793,10 +2913,41 @@ sub _print_interface {
 	}
 	$self->_print_selection_fields($context);
 	$self->_print_custom_selection($selection);
+	$self->_print_isolate_weighting
+	  if $self->_is_isolate_database;
 	$self->_print_selection_actions($context);
 	$self->_print_analysis_navigation($context);
 	say $q->end_form;
 	say q(</div>);
+	return;
+}
+
+sub _get_isolate_weighting {
+	my ($self) = @_;
+	my $weighting = $self->{'cgi'}->param('weighting') // 'occurrences';
+	return $weighting eq 'distinct_sequences'
+	  ? 'distinct_sequences'
+	  : 'occurrences';
+}
+
+sub _print_isolate_weighting {
+	my ($self) = @_;
+	my $q = $self->{'cgi'};
+	say q(<div class="le_form_grid">);
+	say q(<div class="le_form_field">);
+	say q(<label for="weighting">Weighting</label>);
+	say $q->popup_menu(
+		-name   => 'weighting',
+		-id     => 'weighting',
+		-values => [qw(occurrences distinct_sequences)],
+		-labels => {
+			occurrences        => 'Allele occurrences',
+			distinct_sequences => 'Distinct sequences'
+		},
+		-default  => $self->_get_isolate_weighting,
+		-override => 1
+	);
+	say q(</div></div>);
 	return;
 }
 

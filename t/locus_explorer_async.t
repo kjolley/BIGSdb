@@ -1688,6 +1688,180 @@ subtest 'Acquisition summary does not decode sequences or membership' => sub {
 		);
 	}
 };
+
+sub make_weighted_overview_dataset {
+	return {
+		locus     => 'test_locus',
+		data_type => 'DNA',
+		records   => [
+			{
+				id       => 'sequence_1',
+				sequence => 'AAAA',
+				weight   => 9
+			},
+			{
+				id       => 'sequence_2',
+				sequence => 'GGGGGG',
+				weight   => 1
+			}
+		],
+		counts => {
+			isolate_count        => 10,
+			sequence_occurrences => 10,
+			distinct_sequences   => 2
+		},
+		selected_isolate_count => 10,
+		excluded_isolate_count => 0
+	};
+}
+subtest 'Isolate weighting selection' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $q      = $plugin->{'cgi'};
+	is( $plugin->_get_isolate_weighting, 'occurrences', 'Default occurrence weighting' );
+	$q->param( weighting => 'distinct_sequences' );
+	is( $plugin->_get_isolate_weighting, 'distinct_sequences', 'Distinct sequence weighting accepted' );
+	$q->param( weighting => 'invalid' );
+	is( $plugin->_get_isolate_weighting, 'occurrences', 'Invalid weighting falls back to default' );
+};
+subtest 'Distinct sequence weighting does not modify acquired records' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $dataset = make_weighted_overview_dataset();
+	my $records = $plugin->_get_weighted_dataset_records( $dataset, 'distinct_sequences' );
+	is_deeply( [ map { $_->{'weight'} } @$records ], [ 1, 1 ], 'Each distinct sequence contributes once' );
+	is_deeply( [ map { $_->{'weight'} } @{ $dataset->{'records'} } ], [ 9, 1 ],
+		'Original occurrence weights retained' );
+};
+subtest 'Occurrence weighted isolate Overview' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $dataset  = make_weighted_overview_dataset();
+	my $overview = $plugin->_get_isolate_overview_data( $dataset, 'occurrences' );
+	my $stats    = $overview->{'stats'};
+	is( $stats->{'record_count'},   2,   'Two grouped records' );
+	is( $stats->{'sequence_count'}, 10,  'Ten allele occurrences' );
+	is( $stats->{'mean_length'},    4.2, 'Occurrence weighted mean length' );
+	is( $stats->{'median_length'},  4,   'Occurrence weighted median length' );
+	is_deeply( $stats->{'length_counts'}, { 4 => 9, 6 => 1 }, 'Occurrence weighted length distribution' );
+	is( $stats->{'mean_gc_proportion'},   0.1, 'Occurrence weighted mean GC content' );
+	is( $stats->{'median_gc_proportion'}, 0,   'Occurrence weighted median GC content' );
+	cmp_ok( abs( $stats->{'gc_proportion'} - 6 / 42 ),
+		'<', 1e-10, 'Aggregate GC calculated from weighted residue counts' );
+	is( $stats->{'counts'}->{'A'}, 36, 'Weighted adenine count' );
+	is( $stats->{'counts'}->{'G'}, 6,  'Weighted guanine count' );
+};
+subtest 'Distinct sequence weighted isolate Overview' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $dataset  = make_weighted_overview_dataset();
+	my $overview = $plugin->_get_isolate_overview_data( $dataset, 'distinct_sequences' );
+	my $stats    = $overview->{'stats'};
+	is( $stats->{'record_count'},   2, 'Two grouped records' );
+	is( $stats->{'sequence_count'}, 2, 'Two equally weighted sequences' );
+	is( $stats->{'mean_length'},    5, 'Unweighted mean length' );
+	is( $stats->{'median_length'},  5, 'Unweighted median length' );
+	is_deeply( $stats->{'length_counts'}, { 4 => 1, 6 => 1 }, 'Distinct sequence length distribution' );
+	is( $stats->{'mean_gc_proportion'},   0.5, 'Mean GC content' );
+	is( $stats->{'median_gc_proportion'}, 0.5, 'Median GC content' );
+	is( $stats->{'gc_proportion'},        0.6, 'Aggregate GC content' );
+	is( $stats->{'counts'}->{'A'},        4,   'Adenine count' );
+	is( $stats->{'counts'}->{'G'},        6,   'Guanine count' );
+};
+subtest 'Isolate Overview charts reflect weighting' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $dataset = make_weighted_overview_dataset();
+	foreach my $weighting (qw(occurrences distinct_sequences)) {
+		my $overview = $plugin->_get_isolate_overview_data( $dataset, $weighting );
+		my %charts   = map { $_->{'id'} => $_ } @{ $overview->{'charts'} };
+		my $label =
+		  $weighting eq 'occurrences'
+		  ? 'Allele occurrences'
+		  : 'Distinct sequences';
+		my $expected = $weighting eq 'occurrences' ? 10 : 2;
+		is( $charts{'locus_length_chart'}->{'y_label'}, $label, "Length chart label for $weighting" );
+		is( $charts{'locus_gc_chart'}->{'y_label'},     $label, "GC chart label for $weighting" );
+		foreach my $id (qw(locus_length_chart locus_gc_chart)) {
+			my $total = 0;
+			$total += $_->{'value'} foreach @{ $charts{$id}->{'data'} };
+			is( $total, $expected, "$id count total for $weighting" );
+		}
+		ok( exists $charts{'locus_composition_chart'},   'Residue composition chart available' );
+		ok( !exists $charts{'locus_registration_chart'}, 'No allele registration chart for isolate dataset' );
+	}
+};
+subtest 'Weighted peptide isolate Overview' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $dataset = make_weighted_overview_dataset();
+	$dataset->{'data_type'} = 'peptide';
+	$dataset->{'records'}   = [
+		{ id => 'sequence_1', sequence => 'MKA',  weight => 3 },
+		{ id => 'sequence_2', sequence => 'MKAA', weight => 1 }
+	];
+	{
+		no warnings 'redefine';
+		local *MockAsyncDatastore::get_locus_info = sub {
+			return { data_type => 'peptide' };
+		};
+		my $overview = $plugin->_get_isolate_overview_data( $dataset, 'occurrences' );
+		my $stats    = $overview->{'stats'};
+		is( $stats->{'sequence_count'},    4,    'Four peptide occurrences' );
+		is( $stats->{'mean_length'},       3.25, 'Weighted peptide length' );
+		is( $stats->{'counts'}->{'M'},     4,    'Weighted methionine count' );
+		is( $stats->{'counts'}->{'A'},     5,    'Weighted alanine count' );
+		is( $stats->{'gc_sequence_count'}, 0,    'No peptide GC content' );
+		my %charts = map { $_->{'id'} => $_ } @{ $overview->{'charts'} };
+		ok( !exists $charts{'locus_gc_chart'},         'No peptide GC chart' );
+		ok( exists $charts{'locus_composition_chart'}, 'Peptide composition chart' );
+		is( $charts{'locus_length_chart'}->{'x_label'}, 'Sequence length (aa)', 'Peptide length units' );
+	}
+};
+subtest 'Acquisition AJAX results include weighted Overview' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	$plugin->{'cgi'}->param( weighting => 'distinct_sequences' );
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_analysis_results;
+	}
+	like( $html, qr/isolate_dataset_summary/x,       'Acquisition summary rendered' );
+	like( $html, qr/isolate_overview_summary/x,      'Overview rendered' );
+	like( $html, qr/Distinct\ sequences\ analysed/x, 'Distinct sequence weighting applied' );
+	like( $html, qr/locus_composition_chart/x,       'Composition chart rendered' );
+};
+subtest 'Isolate Overview does not decode membership' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	my $html = q();
+	my $success;
+	{
+		no warnings 'redefine';
+		local *MockAsyncJobManager::get_job_data = sub {
+			my ( $self, $id, $key ) = @_;
+			die 'Membership must not be decoded for Overview'
+			  if $key eq 'membership';
+			return $self->{'data'}->{$id}->{$key};
+		};
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$success = $plugin->_print_completed_acquisition( $job_id, $task );
+	}
+	ok( $success, 'Overview rendered without membership' );
+	like( $html, qr/isolate_overview_summary/x, 'Overview present' );
+};
+subtest 'Changing weighting reuses acquired dataset' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'reusable_jobs'} = [$job_id];
+	foreach my $weighting (qw(occurrences distinct_sequences)) {
+		$plugin->{'cgi'}->param( weighting => $weighting );
+		my $html = q();
+		{
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_start_acquisition( make_acquisition_context() );
+		}
+		like( $html, qr/isolate_overview_summary/x, "Overview rendered for $weighting" );
+		is( $manager->{'add_job_calls'} // 0, 0, "No new acquisition for $weighting" );
+	}
+};
 subtest 'Completed acquisition reused' => sub {
 	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
 	my $manager = $plugin->{'jobManager'};
@@ -1859,23 +2033,25 @@ subtest 'Acquired dataset with invalid membership rejected' => sub {
 subtest 'Dashboard metric number formatting' => sub {
 	my $plugin = make_plugin();
 	my @cases  = (
-		[ 100000,      '100,000',    'Large integer' ],
-		[ 1234567,     '1,234,567',  'Multiple thousands separators' ],
-		[ 999,         '999',        'Small integer' ],
-		[ 1000,        '1,000',      'Thousands boundary' ],
-		[ '1234.5678', '1,234.5678', 'Fractional precision retained' ],
-		[ '1234.00',   '1,234.00',   'Trailing decimal zeros retained' ],
-		[ '51.20%',    '51.20%',     'Percentage retained' ],
-		[ '1234.50%',  '1,234.50%',  'Large percentage' ],
-		[ 0,           '0',          'Zero retained' ],
-		[ '0.00',      '0.00',       'Decimal zero retained' ],
-		[ '-1234.50',  '-1,234.50',  'Negative value' ],
-		[ '+1234',     '+1,234',     'Explicit positive sign' ],
-		[ '1,234',     '1,234',      'Already formatted value' ],
-		[ 'N/A',       'N/A',        'Non-numerical value' ],
-		[ '1234 bp',   '1234 bp',    'Arbitrary text unchanged' ],
-		[ '1.2e6',     '1.2e6',      'Scientific notation unchanged' ],
-		[ undef,       '-',          'Undefined value' ]
+		[ 100000,       '100,000',     'Large integer' ],
+		[ 1234567,      '1,234,567',   'Multiple thousands separators' ],
+		[ 999,          '999',         'Small integer' ],
+		[ 1000,         '1,000',       'Thousands boundary' ],
+		[ '1234.5678',  '1,234.5678',  'Fractional precision retained' ],
+		[ '1234.00',    '1,234.00',    'Trailing decimal zeros retained' ],
+		[ '51.20%',     '51.20%',      'Percentage retained' ],
+		[ '1234.50%',   '1,234.50%',   'Large percentage' ],
+		[ 0,            '0',           'Zero retained' ],
+		[ '0.00',       '0.00',        'Decimal zero retained' ],
+		[ '-1234.50',   '-1,234.50',   'Negative value' ],
+		[ '+1234',      '+1,234',      'Explicit positive sign' ],
+		[ '1,234',      '1,234',       'Already formatted value' ],
+		[ 'N/A',        'N/A',         'Non-numerical value' ],
+		[ '1.2e6',      '1.2e6',       'Scientific notation unchanged' ],
+		[ '1234 bp',    '1,234 bp',    'Nucleotide length formatted' ],
+		[ '1234 aa',    '1,234 aa',    'Peptide length formatted' ],
+		[ '1234.50 bp', '1,234.50 bp', 'Mean length precision retained' ],
+		[ undef,        '-',           'Undefined value' ]
 	);
 	foreach my $case (@cases) {
 		my ( $input, $expected, $description ) = @$case;
@@ -1985,11 +2161,7 @@ subtest 'Acquisition waiting panel formats isolate count' => sub {
 		local *STDOUT = $fh;
 		BIGSdb::Plugins::LocusExplorer::_print_alignment_wait( $plugin, 'BIGSdb_12345', 100_000, { acquisition => 1 } );
 	}
-	like(
-		$html,
-		qr/100,000\ isolates\ selected/x,
-		'Waiting panel isolate count formatted'
-	);
-	like( $html, qr/data-job-id="BIGSdb_12345"/x, 'Job identifier unchanged' );
+	like( $html, qr/100,000\ isolates\ selected/x, 'Waiting panel isolate count formatted' );
+	like( $html, qr/data-job-id="BIGSdb_12345"/x,  'Job identifier unchanged' );
 };
 done_testing;
