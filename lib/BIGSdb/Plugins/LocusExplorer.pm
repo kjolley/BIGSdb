@@ -545,6 +545,7 @@ sub _get_requested_analysis {
 	my ( $self, $analyses ) = @_;
 	my $q = $self->{'cgi'};
 	return 'overview' if $q->param('apply_selection');
+	return 'overview' if $q->param('refresh_dataset');
 	my $analysis = $q->param('analysis') // 'overview';
 	return $analysis if grep { $_ eq $analysis } @$analyses;
 	return 'overview';
@@ -1103,6 +1104,7 @@ sub _get_acquisition_submission {
 	my $options = $context->{'sequence_options'};
 	my $params  = {
 		locus               => $context->{'locus'},
+		data_type           => $context->{'locus_info'}->{'data_type'},
 		dataset_type        => 'isolate_sequences',
 		dataset_version     => 1,
 		source              => $options->{'source'},
@@ -1136,7 +1138,8 @@ sub _start_acquisition {
 	}
 	my $manager = $self->{'jobManager'};
 	my $count   = scalar @{ $submission->{'data'}->{'isolate_ids'} };
-	return if $self->_reuse_pending_acquisition( $submission, $count );
+	my $options = { refresh => $self->{'cgi'}->param('refresh_dataset') ? 1 : 0 };
+	return if $self->_reuse_acquisition( $submission, $count, $options );
 	my $job_id = $manager->add_job($submission);
 	if ( !defined $job_id ) {
 		$self->print_bad_status(
@@ -1149,7 +1152,7 @@ sub _start_acquisition {
 		return;
 	}
 	if ( $job->{'status'} =~ /\Arejected\s+-\s+duplicate\s+job/x ) {
-		return if $self->_reuse_pending_acquisition( $submission, $count );
+		return if $self->_reuse_acquisition( $submission, $count, $options );
 	}
 	if ( $job->{'status'} =~ /\Arejected/x ) {
 		$self->print_bad_status(
@@ -1160,21 +1163,40 @@ sub _start_acquisition {
 	return;
 }
 
-sub _reuse_pending_acquisition {
-	my ( $self, $submission, $count ) = @_;
+sub _reuse_acquisition {
+	my ( $self, $submission, $count, $options ) = @_;
+	$options //= {};
 	my $manager = $self->{'jobManager'};
 	my $job_ids = $manager->find_reusable_jobs($submission);
 	foreach my $job_id ( @{ $job_ids // [] } ) {
 		my $task = $self->_get_authorised_acquisition_job($job_id);
 		next if !$task;
+		next if !$self->_acquisition_parameters_match( $task->{'params'}, $submission->{'parameters'} );
 		my $status = $task->{'job'}->{'status'};
-		next if $status ne 'submitted' && $status ne 'started';
-		next
-		  if ( $task->{'params'}->{'selection_digest'} // q() ) ne $submission->{'parameters'}->{'selection_digest'};
-		$self->_print_alignment_wait( $job_id, $count, { acquisition => 1 } );
-		return 1;
+		if ( $status eq 'finished' ) {
+			next     if $options->{'refresh'};
+			return 1 if $self->_print_completed_acquisition( $job_id, $task, { reused => 1 } );
+			next;
+		}
+		if ( $status eq 'submitted' || $status eq 'started' ) {
+			$self->_print_alignment_wait( $job_id, $count, { acquisition => 1 } );
+			return 1;
+		}
 	}
 	return;
+}
+
+sub _acquisition_parameters_match {
+	my ( $self, $stored, $requested ) = @_;
+	foreach my $key (
+		qw(locus data_type dataset_type dataset_version
+		source exclude_incompletes selection_digest
+		owner_type owner_digest set_id)
+	  )
+	{
+		return 0 if ( $stored->{$key} // q() ) ne ( $requested->{$key} // q() );
+	}
+	return 1;
 }
 
 sub _start_alignment {
@@ -1331,6 +1353,12 @@ sub _get_acquisition_metadata {
 	return if ( $metadata->{'version'}      // q() ) ne '1';
 	return if ( $metadata->{'dataset_type'} // q() ) ne 'isolate_sequences';
 	return if ( $metadata->{'locus'}        // q() ) ne $params->{'locus'};
+	my $locus_info = $self->{'datastore'}->get_locus_info( $params->{'locus'} );
+	return if !$locus_info;
+	return if ( $metadata->{'data_type'} // q() ) ne $locus_info->{'data_type'};
+	return
+	  if defined $params->{'data_type'}
+	  && $params->{'data_type'} ne $metadata->{'data_type'};
 	return if ref $metadata->{'options'} ne 'HASH';
 	return if ref $metadata->{'counts'} ne 'HASH';
 	return if ref $metadata->{'counts'}->{'source_counts'} ne 'HASH';
@@ -1343,6 +1371,30 @@ sub _get_acquisition_metadata {
 	return if !$manager->job_data_exists( $job_id, 'input' );
 	return if !$manager->job_data_exists( $job_id, 'membership' );
 	return $metadata;
+}
+
+sub _get_acquired_dataset {
+	my ( $self, $job_id, $task, $options ) = @_;
+	$options //= {};
+	my $metadata = $self->_get_acquisition_metadata( $job_id, $task );
+	return if !$metadata;
+	my $manager = $self->{'jobManager'};
+	my $records = $manager->get_job_data( $job_id, 'input' );
+	return if ref $records ne 'ARRAY';
+	return
+	  if @$records != ( $metadata->{'counts'}->{'distinct_sequences'} // -1 );
+	my $dataset = {
+		%$metadata,
+		records => $records,
+		job_id  => $job_id
+	};
+
+	if ( $options->{'membership'} ) {
+		my $membership = $manager->get_job_data( $job_id, 'membership' );
+		return if ref $membership ne 'HASH';
+		$dataset->{'membership'} = $membership;
+	}
+	return $dataset;
 }
 
 sub _analysis_status {
@@ -1448,14 +1500,34 @@ sub _print_completed_alignment {
 }
 
 sub _print_completed_acquisition {
-	my ( $self, $job_id, $task ) = @_;
+	my ( $self, $job_id, $task, $options ) = @_;
+	$options //= {};
 	my $metadata = $self->_get_acquisition_metadata( $job_id, $task );
 	return if !$metadata;
+	$self->_print_acquisition_provenance( $task, $options );
 	$self->_print_isolate_dataset_summary($metadata);
 	if ( !$metadata->{'counts'}->{'distinct_sequences'} ) {
 		$self->print_bad_status( { message => q(No sequences are available for the selected locus and isolates.) } );
 	}
 	return 1;
+}
+
+sub _print_acquisition_provenance {
+	my ( $self, $task, $options ) = @_;
+	my $message =
+	  $options->{'reused'}
+	  ? 'Using a previously acquired sequence dataset.'
+	  : 'Sequence acquisition completed.';
+	say q(<div class="box le_dataset_provenance">);
+	say q(<p><span class="fas fa-database" aria-hidden="true"></span> );
+	say qq($message</p>);
+	my $stop_time = $task->{'job'}->{'stop_time'};
+	if ( defined $stop_time && $stop_time =~ /\A([0-9]{4}-[0-9]{2}-[0-9]{2}\s[0-9]{2}:[0-9]{2})/x ) {
+		say qq(<p class="comment">Dataset acquired: $1 (server time).</p>);
+	}
+	say q(<p class="comment">Refresh the dataset to include subsequent sequence and designation changes.</p>);
+	say q(</div>);
+	return;
 }
 
 sub _reuse_alignment {
@@ -2931,6 +3003,13 @@ sub _print_selection_actions {
 	  . q(id="locus_explorer_apply" class="small_submit le_button" style="display:none">)
 	  . q(<span class="fas fa-check" aria-hidden="true"></span> )
 	  . q(Apply selection</button>);
+	if ( $self->_is_isolate_database && $selected_count ) {
+		say q(<button type="submit" name="refresh_dataset" value="1" )
+		  . q(class="small_submit le_button" )
+		  . q(title="Retrieve sequences again using the current selection and acquisition options">)
+		  . q(<span class="fas fa-sync-alt" aria-hidden="true"></span> )
+		  . q(Refresh dataset</button>);
+	}
 	say q(</div>);
 	return;
 }

@@ -1719,4 +1719,184 @@ subtest 'Acquisition summary does not decode sequences or membership' => sub {
 		);
 	}
 };
+subtest 'Completed acquisition reused' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'reusable_jobs'} = [$job_id];
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_start_acquisition( make_acquisition_context() );
+	}
+	like( $html, qr/isolate_dataset_summary/x,                           'Existing acquisition summary rendered' );
+	like( $html, qr/Using\ a\ previously\ acquired\ sequence\ dataset/x, 'Dataset reuse reported' );
+	is( $manager->{'add_job_calls'} // 0, 0, 'No new acquisition submitted' );
+	ok( !defined $plugin->{'waiting_job'}, 'No waiting interface required' );
+	is( $plugin->{'datastore'}->{'visibility_count_queries'}, 1, 'Current isolate visibility revalidated' );
+};
+subtest 'Acquired dataset reused across analytical operations' => sub {
+	foreach my $analysis (qw(overview snp codon translate)) {
+		my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+		my $manager = $plugin->{'jobManager'};
+		$manager->{'reusable_jobs'} = [$job_id];
+		my $context = make_acquisition_context();
+		$context->{'analysis'} = $analysis;
+		my $html = q();
+		{
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_start_acquisition($context);
+		}
+		like( $html, qr/isolate_dataset_summary/x, "Acquisition reused for $analysis" );
+		is( $manager->{'add_job_calls'} // 0, 0, "No new acquisition for $analysis" );
+	}
+};
+subtest 'Acquisition parameter compatibility' => sub {
+	my $plugin     = make_versioned_isolate_plugin();
+	my $submission = $plugin->_get_acquisition_submission( make_acquisition_context() );
+	my $params     = $submission->{'parameters'};
+	ok( $plugin->_acquisition_parameters_match( $params, {%$params} ), 'Identical acquisition parameters match' );
+	my %changes = (
+		locus               => 'different_locus',
+		data_type           => 'peptide',
+		dataset_type        => 'other_dataset',
+		dataset_version     => 2,
+		source              => 'seqbin',
+		exclude_incompletes => 0,
+		selection_digest    => sha256_hex('1,2,4'),
+		owner_type          => 'session',
+		owner_digest        => 'different_session',
+		set_id              => 99
+	);
+	foreach my $key ( sort keys %changes ) {
+		my $modified = { %$params, $key => $changes{$key} };
+		ok( !$plugin->_acquisition_parameters_match( $params, $modified ), "Different $key prevents reuse" );
+	}
+};
+subtest 'Incompatible acquisition options prevent reuse' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'reusable_jobs'} = [$job_id];
+	my $context = make_acquisition_context();
+	$context->{'sequence_options'}->{'source'} = 'seqbin';
+	$plugin->_start_acquisition($context);
+	is( $manager->{'add_job_calls'}, 1,              'New acquisition submitted' );
+	is( $plugin->{'waiting_job'},    'BIGSdb_67890', 'New acquisition monitored' );
+};
+subtest 'Different selection prevents acquisition reuse' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'reusable_jobs'} = [$job_id];
+	my $context = make_acquisition_context();
+	$context->{'selection'}->{'isolate_ids'} = [ 1, 2 ];
+	$plugin->_start_acquisition($context);
+	is( $manager->{'add_job_calls'}, 1, 'Different selection submitted' );
+	is( $plugin->{'waiting_count'},  2, 'New selection count retained' );
+};
+subtest 'Incomplete acquisition not reused' => sub {
+	foreach my $key (qw(isolate_ids input membership dataset_metadata)) {
+		my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+		my $manager = $plugin->{'jobManager'};
+		$manager->{'reusable_jobs'} = [$job_id];
+		delete $manager->{'data'}->{$job_id}->{$key};
+		$plugin->_start_acquisition( make_acquisition_context() );
+		is( $manager->{'add_job_calls'}, 1, "New acquisition submitted when $key is missing" );
+	}
+};
+subtest 'Inaccessible acquisition not reused' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'reusable_jobs'} = [$job_id];
+	$plugin->{'datastore'}->{'isolates'} = [ 1, 2 ];
+	my $submission = $plugin->_get_acquisition_submission( make_acquisition_context() );
+	ok( !$plugin->_reuse_acquisition( $submission, 3 ), 'Dataset with inaccessible isolate cannot be reused' );
+};
+subtest 'Acquisition with changed locus data type rejected' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'data'}->{$job_id}->{'dataset_metadata'}->{'data_type'} =
+	  'peptide';
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	ok( !$plugin->_get_acquisition_metadata( $job_id, $task ), 'Incompatible locus data type rejected' );
+};
+subtest 'Refresh bypasses completed acquisition' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'reusable_jobs'} = [$job_id];
+	$plugin->{'cgi'}->param( refresh_dataset => 1 );
+	$plugin->_start_acquisition( make_acquisition_context() );
+	is( $manager->{'add_job_calls'}, 1,              'Fresh acquisition submitted' );
+	is( $plugin->{'waiting_job'},    'BIGSdb_67890', 'Fresh acquisition monitored' );
+	is_deeply(
+		$manager->{'submission'}->{'parameters'},
+		$manager->{'params'}->{$job_id},
+		'Refresh does not change acquisition fingerprint parameters'
+	);
+};
+subtest 'Refresh reuses pending acquisition' => sub {
+	foreach my $status (qw(submitted started)) {
+		my ( $plugin, $job_id ) = make_acquisition_plugin($status);
+		my $manager = $plugin->{'jobManager'};
+		$manager->{'reusable_jobs'} = [$job_id];
+		$plugin->{'cgi'}->param( refresh_dataset => 1 );
+		$plugin->_start_acquisition( make_acquisition_context() );
+		is( $plugin->{'waiting_job'},         $job_id, "Existing $status acquisition monitored" );
+		is( $manager->{'add_job_calls'} // 0, 0,       'Refresh does not submit duplicate pending acquisition' );
+	}
+};
+subtest 'Dataset refresh returns to Overview' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'cgi'}->param( analysis        => 'translate' );
+	$plugin->{'cgi'}->param( refresh_dataset => 1 );
+	is( $plugin->_get_requested_analysis( [qw(overview snp translate)] ), 'overview', 'Refresh selects Overview' );
+};
+subtest 'Acquired dataset loaded without membership' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	my $dataset;
+	{
+		no warnings 'redefine';
+		local *MockAsyncJobManager::get_job_data = sub {
+			my ( $self, $id, $key ) = @_;
+			die 'Membership must not be decoded' if $key eq 'membership';
+			return $self->{'data'}->{$id}->{$key};
+		};
+		$dataset = $plugin->_get_acquired_dataset( $job_id, $task );
+	}
+	ok( $dataset, 'Acquired dataset loaded' );
+	is( $dataset->{'job_id'}, $job_id, 'Acquisition resource identifier retained' );
+	is_deeply(
+		$dataset->{'records'},
+		$plugin->{'jobManager'}->{'data'}->{$job_id}->{'input'},
+		'Grouped sequence records and weights retained'
+	);
+	ok( !exists $dataset->{'membership'}, 'Membership not loaded by default' );
+};
+subtest 'Acquired dataset loaded with membership' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $task    = $plugin->_get_authorised_acquisition_job($job_id);
+	my $dataset = $plugin->_get_acquired_dataset( $job_id, $task, { membership => 1 } );
+	ok( $dataset, 'Complete acquired dataset loaded' );
+	is_deeply(
+		$dataset->{'membership'},
+		$plugin->{'jobManager'}->{'data'}->{$job_id}->{'membership'},
+		'Complete sequence provenance retained'
+	);
+};
+subtest 'Acquired dataset with inconsistent record count rejected' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'data'}->{$job_id}->{'input'} = [];
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	ok( !$plugin->_get_acquired_dataset( $job_id, $task ), 'Inconsistent sequence resource rejected' );
+};
+subtest 'Acquired dataset with invalid membership rejected' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'data'}->{$job_id}->{'membership'} = [];
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	ok( !$plugin->_get_acquired_dataset( $job_id, $task, { membership => 1 } ),
+		'Invalid membership resource rejected' );
+};
 done_testing;
