@@ -20,8 +20,19 @@ use BIGSdb::IsolateSequenceDataset;
 
 	sub run_query {
 		my ( $self, $qry, $values ) = @_;
-		if ( $qry =~ /\ASELECT\ id\ FROM\ /x ) {
-			return $self->{'isolates'};
+		if ( $qry =~ /\ASELECT\ DISTINCT\ id\ FROM\ isolates\ WHERE\ id\ IN\ /x ) {
+			$self->{'visibility_queries'}++;
+			my $ids;
+			if ( $qry =~ /IN\ \(\?/x ) {
+				$ids = $values;
+				$self->{'visibility_params'} = [@$values];
+			} elsif ( $qry =~ /IN\ \(SELECT\ value\ FROM\ temp_isolate_selection\)/x ) {
+				$ids = $self->{'selected_ids'};
+			} else {
+				die "Unexpected visibility query: $qry";
+			}
+			my %available = map { $_ => 1 } @{ $self->{'isolates'} };
+			return [ grep { $available{$_} } @$ids ];
 		}
 		if ( $qry =~ /isolate_id\ IN\ \(\?/x ) {
 			my ( undef, @ids ) = @$values;
@@ -38,6 +49,7 @@ use BIGSdb::IsolateSequenceDataset;
 
 	sub create_temp_list_table_from_array {
 		my ( $self, $type, $ids ) = @_;
+		$self->{'temp_table_calls'}++;
 		$self->{'selected_ids'} = [@$ids];
 		return 'temp_isolate_selection';
 	}
@@ -85,8 +97,12 @@ use BIGSdb::IsolateSequenceDataset;
 
 	sub do {
 		my ( $self, $qry ) = @_;
-		return 1 if $qry =~ /\AANALYZE\ /x;
+		if ( $qry =~ /\AANALYZE\ /x ) {
+			$self->{'analyze_calls'}++;
+			return 1;
+		}
 		if ( $qry =~ /\ADROP\ TABLE/x ) {
+			$self->{'drop_calls'}++;
 			delete $self->{'selected_ids'};
 			return 1;
 		}
@@ -288,5 +304,84 @@ subtest 'Bulk query count independent of isolate count' => sub {
 	is( $dataset->{'counts'}->{'sequence_occurrences'}, 10_000, 'All sequence occurrences retained' );
 	is( $dataset->{'counts'}->{'distinct_sequences'},   1,      'Identical sequences grouped' );
 	ok( !exists $datastore->{'selected_ids'}, 'Temporary selection table removed' );
+};
+subtest 'Targeted isolate visibility validation' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'isolates'} = [ 1 .. 100_000 ];
+	my $result = $provider->validate_isolate_ids( [ 10, 2, 10, 100_001 ] );
+	is_deeply( $result->{'valid'},   [ 2, 10 ], 'Visible identifiers deduplicated and sorted' );
+	is_deeply( $result->{'invalid'}, [100_001], 'Unavailable identifier rejected' );
+	is_deeply(
+		$datastore->{'visibility_params'},
+		[ 10, 2, 100_001 ],
+		'Only requested identifiers passed to visibility query'
+	);
+	is( $datastore->{'visibility_queries'},    1, 'Single visibility query' );
+	is( $datastore->{'temp_table_calls'} // 0, 0, 'No temporary table required' );
+};
+subtest 'Malformed isolate identifiers' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	my @invalid = ( 'abc', '01', '0', '-1', '1.5', '1e2', '2147483648', '999999999999999999999', '1 OR 1=1' );
+	my $result  = $provider->validate_isolate_ids( [ 1, @invalid, 'abc' ] );
+	is_deeply( $result->{'valid'},                [1],       'Valid identifier retained' );
+	is_deeply( $result->{'invalid'},              \@invalid, 'Malformed identifiers rejected and deduplicated' );
+	is_deeply( $datastore->{'visibility_params'}, [1],       'Malformed identifiers never passed to PostgreSQL' );
+};
+subtest 'Empty isolate visibility selection' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	is_deeply( $provider->validate_isolate_ids( [] ), { valid => [], invalid => [] }, 'Empty selection remains empty' );
+	is( $datastore->{'visibility_queries'} // 0, 0, 'No visibility query' );
+	is( $datastore->{'temp_table_calls'}   // 0, 0, 'No temporary table' );
+};
+subtest 'Entirely malformed isolate selection' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	is_deeply(
+		$provider->validate_isolate_ids( [ 'abc', '-1' ] ),
+		{ valid => [], invalid => [ 'abc', '-1' ] },
+		'All malformed identifiers rejected'
+	);
+	is( $datastore->{'visibility_queries'} // 0, 0, 'No visibility query' );
+};
+subtest 'Visibility validation below temporary table threshold' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'isolates'} = [ 1 .. 999 ];
+	my $result = $provider->validate_isolate_ids( [ 1 .. 999 ] );
+	is( scalar @{ $result->{'valid'} }, 999, 'All requested isolates visible' );
+	is_deeply( $result->{'invalid'}, [], 'No unavailable isolates' );
+	is( $datastore->{'visibility_queries'},            1,   'Single visibility query' );
+	is( $datastore->{'temp_table_calls'} // 0,         0,   'IN clause used for 999 identifiers' );
+	is( scalar @{ $datastore->{'visibility_params'} }, 999, 'All identifiers passed as parameters' );
+};
+subtest 'Visibility validation at temporary table threshold' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'isolates'} = [ 1 .. 999 ];
+	my $result = $provider->validate_isolate_ids( [ 1 .. 1000 ] );
+	is( scalar @{ $result->{'valid'} }, 999, 'Visible identifiers retained' );
+	is_deeply( $result->{'invalid'}, [1000], 'Unavailable identifier rejected' );
+	is( $datastore->{'visibility_queries'}, 1, 'Single visibility query' );
+	is( $datastore->{'temp_table_calls'},   1, 'Temporary table used for 1000 identifiers' );
+	is( $datastore->{'analyze_calls'},      1, 'Temporary table analysed' );
+	is( $datastore->{'drop_calls'},         1, 'Temporary table removed' );
+	ok( !exists $datastore->{'selected_ids'}, 'No temporary selection remains' );
+};
+subtest 'Acquisition rejects unavailable isolates' => sub {
+	my ( $provider, $datastore, $contig_manager ) = make_provider();
+	my $dataset = $provider->get_dataset( 'test_locus', [ 1, 999 ], { source => 'designation' } );
+	ok( $dataset->{'error'}, 'Unavailable isolate causes acquisition failure' );
+	is( $datastore->{'designation_queries'} // 0, 0, 'No designation retrieval' );
+	is( $datastore->{'tag_queries'}         // 0, 0, 'No tag metadata retrieval' );
+	is( $contig_manager->{'calls'}, 0, 'No contig retrieval' );
+};
+subtest 'Large selection validation and acquisition' => sub {
+	my ( $provider, $datastore ) = make_provider();
+	$datastore->{'isolates'} = [ 1 .. 1000 ];
+	my $dataset = $provider->get_dataset( 'test_locus', [ 1 .. 1000 ], { source => 'designation' } );
+	ok( !$dataset->{'error'}, 'Large selection acquired successfully' );
+	is( $dataset->{'selected_isolate_count'}, 1000, 'Selection count retained' );
+	is( $datastore->{'visibility_queries'},   1,    'Single visibility query' );
+	is( $datastore->{'temp_table_calls'},     2,    'Separate validation and acquisition tables' );
+	is( $datastore->{'analyze_calls'},        2,    'Both temporary tables analysed' );
+	is( $datastore->{'drop_calls'},           2,    'Both temporary tables removed' );
+	ok( !exists $datastore->{'selected_ids'}, 'No temporary selection remains' );
 };
 done_testing;

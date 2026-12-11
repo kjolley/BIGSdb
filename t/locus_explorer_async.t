@@ -54,12 +54,20 @@ Log::Log4perl->easy_init($OFF);
 	}
 
 	sub run_query {
-		my ( $self, $qry ) = @_;
+		my ( $self, $qry, $values ) = @_;
 		if ( $qry =~ /new_version\ IS\ NULL/x ) {
+			$self->{'current_isolate_queries'}++;
 			return $self->{'current_isolates'} // [];
 		}
-		if ( $qry =~ /\ASELECT\ id\ FROM\ /x ) {
-			return $self->{'isolates'} // [];
+		if ( $qry =~ /\ASELECT\ COUNT\(DISTINCT\ id\)\ FROM\ isolates\z/x ) {
+			$self->{'isolate_count_queries'}++;
+			return scalar @{ $self->{'isolates'} // [] };
+		}
+		if ( $qry =~ /\ASELECT\ DISTINCT\ id\ FROM\ isolates\ WHERE\ id\ IN\ \(\?/x ) {
+			$self->{'visibility_queries'}++;
+			$self->{'visibility_params'} = [@$values];
+			my %available = map { $_ => 1 } @{ $self->{'isolates'} // [] };
+			return [ grep { $available{$_} } @$values ];
 		}
 		die "Unexpected query: $qry";
 	}
@@ -1179,31 +1187,32 @@ subtest 'Ordinary allele alignment submission unchanged' => sub {
 	);
 };
 subtest 'Custom isolate selection' => sub {
-	my $plugin = make_plugin();
-	my $q      = $plugin->{'cgi'};
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'datastore'}->{'isolates'} = [ 1, 2, 3, 10 ];
+	my $q = $plugin->{'cgi'};
 	$q->param( selection          => 'custom' );
 	$q->param( isolate_paste_list => "10\n2\n10" );
-	my $selection = $plugin->_resolve_isolate_selection( [ 1, 2, 3, 10 ] );
+	my $selection = $plugin->_resolve_isolate_selection;
 	is_deeply( $selection->{'isolate_ids'}, [ 2, 10 ], 'Isolate identifiers deduplicated and numerically sorted' );
 	ok( !$selection->{'error'}, 'Valid selection accepted' );
 };
 subtest 'Inaccessible isolate selection' => sub {
-	my $plugin = make_plugin();
+	my $plugin = make_versioned_isolate_plugin();
 	my $q      = $plugin->{'cgi'};
 	$q->param( selection          => 'custom' );
 	$q->param( isolate_paste_list => '1 999' );
-	my $selection = $plugin->_resolve_isolate_selection( [ 1, 2, 3 ] );
+	my $selection = $plugin->_resolve_isolate_selection;
 	ok( $selection->{'error'}, 'Unavailable isolate rejected' );
 	is_deeply( $selection->{'isolate_ids'}, [], 'Invalid selection is not partially applied' );
 };
 subtest 'Isolate selection independent of locus' => sub {
-	my $plugin = make_plugin();
+	my $plugin = make_versioned_isolate_plugin();
 	my $q      = $plugin->{'cgi'};
 	$q->param( selection          => 'custom' );
 	$q->param( isolate_paste_list => '1 2' );
 	$q->param( selection_locus    => 'abcZ' );
 	$q->param( locus              => 'adk' );
-	my $selection = $plugin->_resolve_isolate_selection( [ 1, 2, 3 ] );
+	my $selection = $plugin->_resolve_isolate_selection;
 	is( $selection->{'mode'}, 'custom', 'Custom selection retained' );
 	is_deeply( $selection->{'isolate_ids'}, [ 1, 2 ], 'Selected isolates retained when changing locus' );
 };
@@ -1252,24 +1261,20 @@ sub make_versioned_isolate_plugin {
 }
 subtest 'Default isolate selection excludes historical versions' => sub {
 	my $plugin    = make_versioned_isolate_plugin();
-	my $available = $plugin->_get_available_isolates;
-	is_deeply( $available, [ 1, 2, 3 ], 'All accessible versions available for explicit selection' );
-	my $selection = $plugin->_resolve_isolate_selection($available);
-	is( $selection->{'mode'}, 'all', 'Default selection mode' );
+	my $selection = $plugin->_resolve_isolate_selection;
 	is_deeply( $selection->{'isolate_ids'}, [ 2, 3 ], 'Only current isolates selected by default' );
-	ok( !$selection->{'error'}, 'Selection accepted' );
 };
 subtest 'All isolates excludes historical versions' => sub {
 	my $plugin = make_versioned_isolate_plugin();
 	$plugin->{'cgi'}->param( selection => 'all' );
-	my $selection = $plugin->_resolve_isolate_selection( $plugin->_get_available_isolates );
+	my $selection = $plugin->_resolve_isolate_selection;
 	is_deeply( $selection->{'isolate_ids'}, [ 2, 3 ], 'Explicit all selection includes current isolates only' );
 };
 subtest 'Custom selection permits historical versions' => sub {
 	my $plugin = make_versioned_isolate_plugin();
 	$plugin->{'cgi'}->param( selection          => 'custom' );
 	$plugin->{'cgi'}->param( isolate_paste_list => '1 3' );
-	my $selection = $plugin->_resolve_isolate_selection( $plugin->_get_available_isolates );
+	my $selection = $plugin->_resolve_isolate_selection;
 	is_deeply( $selection->{'isolate_ids'}, [ 1, 3 ], 'Explicitly selected historical version retained' );
 	ok( !$selection->{'error'}, 'Historical selection accepted' );
 };
@@ -1282,7 +1287,7 @@ subtest 'Query selection permits historical versions' => sub {
 		local *BIGSdb::Plugins::LocusExplorer::_get_requested_isolate_ids = sub {
 			return [ 1, 3 ];
 		};
-		my $selection = $plugin->_resolve_isolate_selection( $plugin->_get_available_isolates );
+		my $selection = $plugin->_resolve_isolate_selection;
 		is_deeply( $selection->{'isolate_ids'}, [ 1, 3 ], 'Historical version retained from originating query' );
 		ok( !$selection->{'error'}, 'Query selection accepted' );
 	}
@@ -1292,8 +1297,103 @@ subtest 'Inaccessible historical isolate rejected' => sub {
 	$plugin->{'datastore'}->{'isolates'} = [ 2, 3 ];
 	$plugin->{'cgi'}->param( selection          => 'custom' );
 	$plugin->{'cgi'}->param( isolate_paste_list => '1 3' );
-	my $selection = $plugin->_resolve_isolate_selection( $plugin->_get_available_isolates );
+	my $selection = $plugin->_resolve_isolate_selection;
 	ok( $selection->{'error'}, 'Inaccessible historical isolate rejected' );
 	is_deeply( $selection->{'isolate_ids'}, [], 'Invalid selection not partially applied' );
+};
+subtest 'Small custom selection uses targeted visibility query' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $datastore = $plugin->{'datastore'};
+	$datastore->{'isolates'} = [ 1 .. 100_000 ];
+	my $q = $plugin->{'cgi'};
+	$q->param( selection          => 'custom' );
+	$q->param( isolate_paste_list => "10\n2\n10" );
+	my $selection = $plugin->_resolve_isolate_selection;
+	is_deeply( $selection->{'isolate_ids'}, [ 2, 10 ], 'Requested isolates selected' );
+	ok( !$selection->{'error'}, 'No selection error' );
+	is( $datastore->{'visibility_queries'}, 1, 'Single targeted visibility query' );
+	is_deeply( $datastore->{'visibility_params'}, [ 10, 2 ], 'Only requested identifiers queried' );
+	is( $datastore->{'current_isolate_queries'} // 0, 0, 'No current isolate list retrieved' );
+	is( $datastore->{'isolate_count_queries'}   // 0, 0, 'No count required during validation' );
+};
+subtest 'Small query selection uses targeted visibility query' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $datastore = $plugin->{'datastore'};
+	$datastore->{'isolates'} = [ 1 .. 100_000 ];
+	$plugin->{'cgi'}->param( query_file => 'BIGSdb123.txt' );
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::LocusExplorer::_get_requested_isolate_ids = sub {
+			return [ 3, 1, 3 ];
+		};
+		my $selection = $plugin->_resolve_isolate_selection;
+		is( $selection->{'mode'}, 'query', 'Query mode recognised' );
+		is_deeply( $selection->{'isolate_ids'}, [ 1, 3 ], 'Query identifiers retained' );
+		ok( !$selection->{'error'}, 'No selection error' );
+	}
+	is( $datastore->{'visibility_queries'}, 1, 'Single targeted visibility query' );
+	is_deeply( $datastore->{'visibility_params'}, [ 3, 1 ], 'Only query result identifiers validated' );
+	is( $datastore->{'current_isolate_queries'} // 0, 0, 'No current isolate list retrieved' );
+};
+subtest 'Default selection avoids redundant visibility query' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $datastore = $plugin->{'datastore'};
+	my $selection = $plugin->_resolve_isolate_selection;
+	is( $selection->{'mode'}, 'all', 'Default all selection' );
+	is_deeply( $selection->{'isolate_ids'}, [ 2, 3 ], 'Current isolates selected' );
+	is( $datastore->{'current_isolate_queries'}, 1, 'Current isolate list retrieved once' );
+	is( $datastore->{'visibility_queries'}    // 0, 0, 'No additional visibility query' );
+	is( $datastore->{'isolate_count_queries'} // 0, 0, 'No accessible isolate count required' );
+};
+subtest 'Empty custom isolate selection' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $datastore = $plugin->{'datastore'};
+	$plugin->{'cgi'}->param( selection          => 'custom' );
+	$plugin->{'cgi'}->param( isolate_paste_list => q() );
+	my $selection = $plugin->_resolve_isolate_selection;
+	is_deeply( $selection->{'isolate_ids'}, [], 'Empty selection retained' );
+	ok( !$selection->{'error'}, 'No validation error' );
+	is( $datastore->{'visibility_queries'} // 0, 0, 'No visibility query required' );
+};
+subtest 'Malformed custom isolate selection' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $datastore = $plugin->{'datastore'};
+	$plugin->{'cgi'}->param( selection          => 'custom' );
+	$plugin->{'cgi'}->param( isolate_paste_list => '1 abc 2147483648' );
+	my $selection = $plugin->_resolve_isolate_selection;
+	ok( $selection->{'error'}, 'Malformed identifiers rejected' );
+	is_deeply( $selection->{'isolate_ids'},       [],  'No partial selection' );
+	is_deeply( $datastore->{'visibility_params'}, [1], 'Only valid integer identifier passed to datastore' );
+};
+subtest 'Accessible isolate count' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $datastore = $plugin->{'datastore'};
+	is( $plugin->_get_available_isolate_count, 3, 'Accessible historical isolates included in total' );
+	is( $datastore->{'isolate_count_queries'}, 1, 'Single count query' );
+	is( $datastore->{'visibility_queries'}      // 0, 0, 'No identifier validation query' );
+	is( $datastore->{'current_isolate_queries'} // 0, 0, 'No identifier list retrieved' );
+};
+subtest 'Alignment membership visibility validation' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $datastore = $plugin->{'datastore'};
+	my $job_id    = 'BIGSdb_12345';
+	my $dataset   = make_isolate_dataset();
+	$plugin->{'jobManager'}->{'data'}->{$job_id}->{'membership'} =
+	  $dataset->{'membership'};
+	ok( $plugin->_is_isolate_alignment_accessible($job_id), 'Alignment with accessible isolate membership accepted' );
+	is( $datastore->{'visibility_queries'}, 1, 'Single targeted visibility query' );
+	is_deeply(
+		[ sort { $a <=> $b } @{ $datastore->{'visibility_params'} } ],
+		[ 1, 2 ],
+		'Only alignment member isolates validated'
+	);
+	$datastore->{'isolates'} = [ 2, 3 ];
+	ok( !$plugin->_is_isolate_alignment_accessible($job_id), 'Alignment rejected after isolate visibility changes' );
+	is( $datastore->{'visibility_queries'}, 2, 'Visibility checked again' );
+};
+subtest 'Missing alignment membership rejected' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	ok( !$plugin->_is_isolate_alignment_accessible('BIGSdb_12345'), 'Missing membership resource rejected' );
+	is( $plugin->{'datastore'}->{'visibility_queries'} // 0, 0, 'No visibility query for missing membership' );
 };
 done_testing;

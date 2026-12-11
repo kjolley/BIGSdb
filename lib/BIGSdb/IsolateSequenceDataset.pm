@@ -48,7 +48,7 @@ sub get_dataset {
 	return if $source ne 'designation' && $source ne 'seqbin';
 	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
 	return if !$locus_info;
-	my $selection = $self->_validate_isolate_ids($isolate_ids);
+	my $selection = $self->validate_isolate_ids($isolate_ids);
 	return { error => 'One or more selected isolates are unavailable.' }
 	  if @{ $selection->{'invalid'} };
 	my $records = $self->_get_records( $locus, $selection->{'valid'}, $locus_info, $options );
@@ -68,15 +68,23 @@ sub get_dataset {
 	return $dataset;
 }
 
-sub _validate_isolate_ids {
+sub validate_isolate_ids {
 	my ( $self, $isolate_ids ) = @_;
-	my $available =
-	  $self->{'datastore'}->run_query( "SELECT id FROM $self->{'view'}", undef, { fetch => 'col_arrayref' } );
-	my %available = map { $_ => 1 } @$available;
 	my %seen;
-	my ( @valid, @invalid );
+	my ( @requested, @invalid );
 	foreach my $id (@$isolate_ids) {
+		next if !defined $id || !length $id;
 		next if $seen{$id}++;
+		if ( $id !~ /\A[1-9][0-9]{0,9}\z/x || $id > 2_147_483_647 ) {
+			push @invalid, $id;
+			next;
+		}
+		push @requested, $id;
+	}
+	my $available = $self->_get_visible_isolate_ids( \@requested );
+	my %available = map { $_ => 1 } @$available;
+	my @valid;
+	foreach my $id (@requested) {
 		if ( $available{$id} ) {
 			push @valid, $id;
 		} else {
@@ -88,6 +96,34 @@ sub _validate_isolate_ids {
 		valid   => \@valid,
 		invalid => \@invalid
 	};
+}
+
+sub _get_visible_isolate_ids {
+	my ( $self, $isolate_ids ) = @_;
+	return [] if !@$isolate_ids;
+	my $datastore = $self->{'datastore'};
+	my $view      = $self->{'view'};
+	my $available;
+	if ( @$isolate_ids < TEMP_TABLE_THRESHOLD ) {
+		my $placeholders = join ',', ('?') x @$isolate_ids;
+		$available = $datastore->run_query( "SELECT DISTINCT id FROM $view WHERE id IN ($placeholders)",
+			$isolate_ids, { fetch => 'col_arrayref' } );
+	} else {
+		my $temp_table = $datastore->create_temp_list_table_from_array( 'integer', $isolate_ids );
+		BIGSdb::Exception::Database::Connection->throw('Cannot create isolate selection table')
+		  if !$temp_table;
+		try {
+			$self->{'db'}->do("ANALYZE $temp_table");
+			$available =
+			  $datastore->run_query( "SELECT DISTINCT id FROM $view WHERE id IN (SELECT value FROM $temp_table)",
+				undef, { fetch => 'col_arrayref' } );
+		} finally {
+			$self->{'db'}->do("DROP TABLE $temp_table");
+		};
+	}
+	BIGSdb::Exception::Database::Connection->throw('Cannot validate isolate selection')
+	  if !defined $available;
+	return $available;
 }
 
 sub _get_records {

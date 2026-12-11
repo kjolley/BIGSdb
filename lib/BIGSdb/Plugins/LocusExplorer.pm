@@ -525,21 +525,21 @@ sub _get_requested_analysis {
 	return 'overview';
 }
 
-sub _get_available_isolates {
+sub _get_available_isolate_count {
 	my ($self) = @_;
 	my $view = $self->{'system'}->{'view'};
-	return $self->{'datastore'}->run_query( "SELECT id FROM $view ORDER BY id", undef, { fetch => 'col_arrayref' } );
+	return $self->{'datastore'}->run_query("SELECT COUNT(DISTINCT id) FROM $view");
 }
 
 sub _get_current_isolates {
 	my ($self) = @_;
 	my $view = $self->{'system'}->{'view'};
-	return $self->{'datastore'}->run_query( "SELECT DISTINCT id FROM $view " . 'WHERE new_version IS NULL ORDER BY id',
+	return $self->{'datastore'}->run_query( "SELECT DISTINCT id FROM $view WHERE new_version IS NULL ORDER BY id",
 		undef, { fetch => 'col_arrayref' } );
 }
 
 sub _resolve_isolate_selection {
-	my ( $self, $available ) = @_;
+	my ($self)     = @_;
 	my $q          = $self->{'cgi'};
 	my $query_file = $q->param('query_file');
 	my $list_file  = $q->param('list_file');
@@ -563,24 +563,13 @@ sub _resolve_isolate_selection {
 		$selection->{'error'} = q(The isolate selection could not be retrieved.);
 		return $selection;
 	}
-	my %available_ids = map { $_ => 1 } @$available;
-	my %seen;
-	my ( @selected, @invalid );
-	foreach my $id (@$requested) {
-		next if !length $id;
-		next if $seen{$id}++;
-		if ( $available_ids{$id} ) {
-			push @selected, $id;
-		} else {
-			push @invalid, $id;
-		}
-	}
-	if (@invalid) {
+	my $provider  = $self->_get_isolate_dataset_provider;
+	my $validated = $provider->validate_isolate_ids($requested);
+	if ( @{ $validated->{'invalid'} } ) {
 		$selection->{'error'} = q(One or more selected isolate identifiers are invalid or unavailable.);
 		return $selection;
 	}
-	@selected = sort { $a <=> $b } @selected;
-	$selection->{'isolate_ids'} = \@selected;
+	$selection->{'isolate_ids'} = $validated->{'valid'};
 	return $selection;
 }
 
@@ -631,10 +620,8 @@ sub _get_available_isolate_analyses {
 
 sub _run_isolate_analysis {
 	my ( $self, $context ) = @_;
-	my $available = $self->_get_available_isolates;
-	my $selection = $self->_resolve_isolate_selection($available);
+	my $selection = $self->_resolve_isolate_selection;
 	my $options   = $self->_get_isolate_sequence_options;
-	$context->{'available'}        = $available;
 	$context->{'selection'}        = $selection;
 	$context->{'sequence_options'} = $options;
 	if (   $context->{'locus_info'}->{'data_type'} ne 'DNA'
@@ -2670,7 +2657,6 @@ sub _print_selection_actions {
 	  $self->_is_isolate_database
 	  ? 'isolate_ids'
 	  : 'allele_ids';
-	my $total_count = scalar @{ $context->{'available'} };
 	my $selected_count =
 	  scalar @{ $context->{'selection'}->{$key} };
 	my $unit =
@@ -2680,12 +2666,15 @@ sub _print_selection_actions {
 	say q(<div class="le_action_bar">);
 	say q(<div class="le_selection_count">);
 	say q(<span class="fas fa-list-check" aria-hidden="true"></span> );
-
 	if (   $self->_is_isolate_database
 		&& $context->{'selection'}->{'mode'} eq 'all' )
 	{
 		say qq(<span><strong>$selected_count</strong> current isolates selected.</span>);
 	} else {
+		my $total_count =
+			$self->_is_isolate_database
+		  ? $self->_get_available_isolate_count
+		  : scalar @{ $context->{'available'} };
 		say qq(<span><strong>$selected_count</strong> of $total_count $unit selected.</span>);
 	}
 	say q(</div>);
@@ -3947,16 +3936,21 @@ sub _get_missing_sequence_ids {
 	return [ sort keys %missing ];
 }
 
-sub _get_isolate_dataset {
-	my ( $self, $context ) = @_;
-	my $provider = BIGSdb::IsolateSequenceDataset->new(
+sub _get_isolate_dataset_provider {
+	my ($self) = @_;
+	return BIGSdb::IsolateSequenceDataset->new(
 		{
-			db => $self->{'db'},
+			db            => $self->{'db'},
 			datastore     => $self->{'datastore'},
 			contigManager => $self->{'contigManager'},
 			view          => $self->{'system'}->{'view'}
 		}
 	);
+}
+
+sub _get_isolate_dataset {
+	my ( $self, $context ) = @_;
+	my $provider = $self->_get_isolate_dataset_provider;
 	return $provider->get_dataset(
 		$context->{'locus'},
 		$context->{'selection'}->{'isolate_ids'},
@@ -3984,7 +3978,8 @@ sub _is_isolate_alignment_accessible {
 	return if ref $membership ne 'HASH';
 	my $ids = get_dataset_isolate_ids($membership);
 	return if !@$ids;
-	my ( undef, $invalid ) = $self->check_id_list($ids);
-	return @$invalid ? 0 : 1;
+	my $provider  = $self->_get_isolate_dataset_provider;
+	my $validated = $provider->validate_isolate_ids($ids);
+	return @{ $validated->{'invalid'} } ? 0 : 1;
 }
 1;
