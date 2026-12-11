@@ -120,6 +120,7 @@ $(function () {
 	var $initialForm = $('#locus_explorer_initial_form');
 
 	if ($initialForm.length) {
+		$('#locus_explorer_start').hide();
 		$initialForm.find('#locus').select2({
 			width: '100%',
 			dropdownAutoWidth: true
