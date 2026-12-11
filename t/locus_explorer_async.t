@@ -5,6 +5,8 @@ use 5.010;
 use Test::More;
 use CGI;
 use Log::Log4perl qw(:easy);
+use Digest::SHA   qw(sha256_hex);
+use JSON          qw(decode_json);
 use BIGSdb::Plugins::LocusExplorer;
 use BIGSdb::SequenceAnalysis qw(get_site_stats);
 Log::Log4perl->easy_init($OFF);
@@ -35,6 +37,27 @@ Log::Log4perl->easy_init($OFF);
 	sub get_job_data {
 		my ( $self, $job_id, $key ) = @_;
 		return $self->{'data'}->{$job_id}->{$key};
+	}
+
+	sub add_job {
+		my ( $self, $submission ) = @_;
+		$self->{'submission'} = $submission;
+		$self->{'add_job_calls'}++;
+		my $job_id = 'BIGSdb_67890';
+		$self->{'jobs'}->{$job_id} = {
+			id           => $job_id,
+			module       => $submission->{'module'},
+			dbase_config => $submission->{'dbase_config'},
+			username     => $submission->{'username'},
+			status       => 'submitted'
+		};
+		$self->{'params'}->{$job_id} = $submission->{'parameters'};
+		$self->{'data'}->{$job_id}   = $submission->{'data'};
+		return $job_id;
+	}
+
+	sub get_jobs_ahead_in_queue {
+		return 0;
 	}
 }
 {
@@ -93,8 +116,10 @@ Log::Log4perl->easy_init($OFF);
 	}
 
 	sub _print_alignment_wait {
-		my ( $self, $job_id, $count ) = @_;
-		$self->{'waiting_job'} = $job_id;
+		my ( $self, $job_id, $count, $options ) = @_;
+		$self->{'waiting_job'}     = $job_id;
+		$self->{'waiting_count'}   = $count;
+		$self->{'waiting_options'} = $options;
 		return;
 	}
 }
@@ -1473,5 +1498,219 @@ subtest 'Initial selection preserves originating query' => sub {
 		0, 'No isolate visibility validation before locus selection' );
 	is( $plugin->{'datastore'}->{'current_isolate_queries'} // 0,
 		0, 'No current isolate retrieval before locus selection' );
+};
+
+sub make_acquisition_context {
+	return {
+		locus      => 'test_locus',
+		locus_info => {
+			data_type => 'DNA'
+		},
+		selection => {
+			mode        => 'custom',
+			isolate_ids => [ 1, 2, 3 ]
+		},
+		sequence_options => {
+			source              => 'designation',
+			exclude_incompletes => 1
+		},
+		analysis => 'overview'
+	};
+}
+
+sub make_acquisition_plugin {
+	my ($status)   = @_;
+	my $plugin     = make_versioned_isolate_plugin();
+	my $job_id     = 'BIGSdb_12345';
+	my $manager    = $plugin->{'jobManager'};
+	my $submission = $plugin->_get_acquisition_submission( make_acquisition_context() );
+	$manager->{'jobs'}->{$job_id}->{'module'} = 'SequenceAcquisition';
+	$manager->{'jobs'}->{$job_id}->{'status'} = $status;
+	$manager->{'params'}->{$job_id}           = $submission->{'parameters'};
+	$manager->{'data'}->{$job_id}             = { isolate_ids => [ 1, 2, 3 ] };
+
+	if ( $status eq 'finished' ) {
+		my $dataset  = make_isolate_dataset();
+		my $metadata = $plugin->_get_dataset_metadata($dataset);
+		$metadata->{'selected_isolate_count'} = 3;
+		$metadata->{'excluded_isolate_count'} = 1;
+		$metadata->{'options'}                = {
+			source              => 'designation',
+			exclude_incompletes => 1
+		};
+		$metadata->{'counts'}->{'source_counts'}            = { designation => 2 };
+		$manager->{'data'}->{$job_id}->{'input'}            = $dataset->{'records'};
+		$manager->{'data'}->{$job_id}->{'membership'}       = $dataset->{'membership'};
+		$manager->{'data'}->{$job_id}->{'dataset_metadata'} = $metadata;
+	}
+	$plugin->{'cgi'}->param( job_id => $job_id );
+	return ( $plugin, $job_id );
+}
+subtest 'Acquisition submission contains selected isolates' => sub {
+	my $plugin     = make_versioned_isolate_plugin();
+	my $submission = $plugin->_get_acquisition_submission( make_acquisition_context() );
+	is( $submission->{'module'},       'SequenceAcquisition', 'Acquisition service selected' );
+	is( $submission->{'dbase_config'}, 'test_db',             'Database instance retained' );
+	is( $submission->{'username'},     'test_user',           'Username retained' );
+	is_deeply( $submission->{'data'}->{'isolate_ids'}, [ 1, 2, 3 ], 'Complete isolate selection submitted' );
+	is( $submission->{'parameters'}->{'selection_digest'}, sha256_hex('1,2,3'), 'Selection digest calculated' );
+	is( $submission->{'parameters'}->{'owner_type'},       'user',              'Resource owner retained' );
+	ok( !exists $submission->{'data'}->{'input'}, 'Sequences not acquired by web request' );
+};
+subtest 'Acquisition fingerprint independent of analysis' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $context = make_acquisition_context();
+	my $first   = $plugin->_get_acquisition_submission($context);
+	$context->{'analysis'}          = 'translate';
+	$context->{'weighting'}         = 'distinct_proteins';
+	$context->{'translation_table'} = 4;
+	my $second = $plugin->_get_acquisition_submission($context);
+	is_deeply(
+		$first->{'parameters'},
+		$second->{'parameters'},
+		'Analytical options do not affect acquisition parameters'
+	);
+};
+subtest 'Different isolate selections have different digests' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $context = make_acquisition_context();
+	my $first   = $plugin->_get_acquisition_submission($context);
+	$context->{'selection'}->{'isolate_ids'} = [ 1, 2, 4 ];
+	my $second = $plugin->_get_acquisition_submission($context);
+	isnt(
+		$first->{'parameters'}->{'selection_digest'},
+		$second->{'parameters'}->{'selection_digest'},
+		'Different isolate selection changes digest'
+	);
+};
+subtest 'Acquisition job submitted asynchronously' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->_start_acquisition( make_acquisition_context() );
+	is( $plugin->{'jobManager'}->{'add_job_calls'}, 1,              'Acquisition job submitted' );
+	is( $plugin->{'waiting_job'},                   'BIGSdb_67890', 'Waiting interface displayed' );
+	is( $plugin->{'waiting_count'},                 3,              'Isolate count retained' );
+	ok( $plugin->{'waiting_options'}->{'acquisition'}, 'Acquisition waiting mode' );
+};
+subtest 'Pending acquisition reused' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('started');
+	$plugin->{'jobManager'}->{'reusable_jobs'} = [$job_id];
+	$plugin->_start_acquisition( make_acquisition_context() );
+	is( $plugin->{'waiting_job'},                        $job_id, 'Existing acquisition monitored' );
+	is( $plugin->{'jobManager'}->{'add_job_calls'} // 0, 0,       'No duplicate submission' );
+};
+subtest 'Acquisition job authorisation' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('started');
+	ok( $plugin->_get_authorised_acquisition_job($job_id), 'Owned acquisition job accepted' );
+	ok( !$plugin->_get_authorised_alignment_job($job_id),  'Acquisition job cannot be used as an alignment job' );
+	is( $plugin->{'datastore'}->{'visibility_queries'} // 0,
+		0, 'Status authorisation does not validate complete isolate list' );
+};
+subtest 'Acquisition from another database rejected' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	$plugin->{'jobManager'}->{'jobs'}->{$job_id}->{'dbase_config'} = 'other_db';
+	ok( !$plugin->_get_authorised_acquisition_job($job_id), 'Incorrect database instance rejected' );
+};
+subtest 'Acquisition owned by another user rejected' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	$plugin->{'jobManager'}->{'jobs'}->{$job_id}->{'username'} = 'other_user';
+	ok( !$plugin->_get_authorised_acquisition_job($job_id), 'Incorrect username rejected' );
+};
+subtest 'Acquisition from another set rejected' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	$plugin->{'jobManager'}->{'params'}->{$job_id}->{'set_id'} = 99;
+	ok( !$plugin->_get_authorised_acquisition_job($job_id), 'Incorrect set rejected' );
+};
+subtest 'Acquisition status polling' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('started');
+	$plugin->{'jobManager'}->{'jobs'}->{$job_id}->{'stage'} =
+	  'Retrieving isolate sequences';
+	my $json = q();
+	{
+		open( my $fh, '>', \$json ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_analysis_status;
+	}
+	is_deeply(
+		decode_json($json),
+		{
+			status => 'running',
+			stage  => 'Retrieving isolate sequences'
+		},
+		'Acquisition stage returned'
+	);
+	is( $plugin->{'datastore'}->{'visibility_queries'} // 0, 0, 'No isolate visibility query during polling' );
+};
+subtest 'Completed acquisition metadata retrieved' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $task     = $plugin->_get_authorised_acquisition_job($job_id);
+	my $metadata = $plugin->_get_acquisition_metadata( $job_id, $task );
+	ok( $metadata, 'Completed dataset metadata available' );
+	is( $metadata->{'selected_isolate_count'},          3, 'Original selection count retained' );
+	is( $metadata->{'excluded_isolate_count'},          1, 'Excluded isolate count retained' );
+	is( $plugin->{'datastore'}->{'visibility_queries'}, 1, 'Complete selection validated before results returned' );
+};
+subtest 'Completed acquisition rejected after visibility changes' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+
+	#Isolate 3 did not contribute a sequence but was in the selection.
+	$plugin->{'datastore'}->{'isolates'} = [ 1, 2 ];
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	ok(
+		!$plugin->_get_acquisition_metadata( $job_id, $task ),
+		'Dataset rejected when an excluded isolate becomes inaccessible'
+	);
+};
+subtest 'Incomplete acquisition resources rejected' => sub {
+	foreach my $key (qw(isolate_ids input membership dataset_metadata)) {
+		my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+		delete $plugin->{'jobManager'}->{'data'}->{$job_id}->{$key};
+		my $task = $plugin->_get_authorised_acquisition_job($job_id);
+		ok( !$plugin->_get_acquisition_metadata( $job_id, $task ), "Dataset rejected when $key is missing" );
+	}
+};
+subtest 'Acquisition metadata with incorrect provenance rejected' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	$plugin->{'jobManager'}->{'data'}->{$job_id}->{'dataset_metadata'}->{'options'}->{'source'} = 'seqbin';
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	ok( !$plugin->_get_acquisition_metadata( $job_id, $task ), 'Incompatible acquisition options rejected' );
+};
+subtest 'Acquisition selection digest mismatch rejected' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	$plugin->{'jobManager'}->{'data'}->{$job_id}->{'isolate_ids'} = [ 1, 2 ];
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	ok( !$plugin->_get_acquisition_metadata( $job_id, $task ), 'Modified isolate selection rejected' );
+};
+subtest 'Running acquisition results unavailable' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('started');
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	ok( !$plugin->_get_acquisition_metadata( $job_id, $task ), 'Results unavailable until job finishes' );
+};
+subtest 'Acquisition summary rendered through AJAX endpoint' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_analysis_results;
+	}
+	like( $html, qr/isolate_dataset_summary/x,        'Acquisition summary rendered' );
+	like( $html, qr/Sequence\ acquisition\ summary/x, 'Acquisition summary heading displayed' );
+};
+subtest 'Acquisition summary does not decode sequences or membership' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	{
+		no warnings 'redefine';
+		local *MockAsyncJobManager::get_job_data = sub {
+			my ( $self, $id, $key ) = @_;
+			die "Unexpected resource decoding: $key"
+			  if $key eq 'input' || $key eq 'membership';
+			return $self->{'data'}->{$id}->{$key};
+		};
+		ok(
+			$plugin->_get_acquisition_metadata( $job_id, $task ),
+			'Summary metadata retrieved without decoding large resources'
+		);
+	}
 };
 done_testing;

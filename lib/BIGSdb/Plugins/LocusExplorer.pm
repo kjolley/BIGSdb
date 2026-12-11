@@ -325,7 +325,7 @@ $(function () {
 
 			default:
 				show_error(
-					data.message || 'The alignment task is unavailable.',
+					data.message || 'The analysis task is unavailable.',
 					false
 				);
 			}
@@ -669,6 +669,10 @@ sub _run_isolate_analysis {
 	}
 	if ( !@{ $selection->{'isolate_ids'} } ) {
 		$self->print_bad_status( { message => q(No isolates selected for analysis.) } );
+		return;
+	}
+	if ( $self->{'config'}->{'jobs_db'} && $self->{'jobManager'} ) {
+		$self->_start_acquisition($context);
 		return;
 	}
 	my $dataset = $self->_get_isolate_dataset($context);
@@ -1107,6 +1111,88 @@ sub _print_immediate_variation {
 	return;
 }
 
+sub _get_acquisition_submission {
+	my ( $self, $context ) = @_;
+	my $owner = $self->get_analysis_owner;
+	return if !$owner;
+	my $ids     = $context->{'selection'}->{'isolate_ids'};
+	my $options = $context->{'sequence_options'};
+	my $params  = {
+		locus               => $context->{'locus'},
+		dataset_type        => 'isolate_sequences',
+		dataset_version     => 1,
+		source              => $options->{'source'},
+		exclude_incompletes => $options->{'exclude_incompletes'},
+		selection_digest    => sha256_hex( join ',', @$ids ),
+		owner_type          => $owner->{'type'}
+	};
+	$params->{'owner_digest'} = $owner->{'digest'}
+	  if $owner->{'type'} eq 'session';
+	my $set_id = $self->get_set_id;
+	$params->{'set_id'} = $set_id if defined $set_id;
+	return {
+		dbase_config => $self->{'instance'},
+		ip_address   => $self->{'cgi'}->remote_host,
+		module       => 'SequenceAcquisition',
+		username     => $self->{'username'},
+		no_progress  => 1,
+		parameters   => $params,
+		data         => {
+			isolate_ids => $ids
+		}
+	};
+}
+
+sub _start_acquisition {
+	my ( $self, $context ) = @_;
+	my $submission = $self->_get_acquisition_submission($context);
+	if ( !$submission ) {
+		$self->print_bad_status( { message => q(A browser session is required for this analysis.) } );
+		return;
+	}
+	my $manager = $self->{'jobManager'};
+	my $count   = scalar @{ $submission->{'data'}->{'isolate_ids'} };
+	return if $self->_reuse_pending_acquisition( $submission, $count );
+	my $job_id = $manager->add_job($submission);
+	if ( !defined $job_id ) {
+		$self->print_bad_status(
+			{ message => q(The sequence acquisition could not be submitted. Please try again later.) } );
+		return;
+	}
+	my $job = $manager->get_job($job_id);
+	if ( !$job ) {
+		$self->print_bad_status( { message => q(The sequence acquisition task is unavailable.) } );
+		return;
+	}
+	if ( $job->{'status'} =~ /\Arejected\s+-\s+duplicate\s+job/x ) {
+		return if $self->_reuse_pending_acquisition( $submission, $count );
+	}
+	if ( $job->{'status'} =~ /\Arejected/x ) {
+		$self->print_bad_status(
+			{ message => q(The sequence acquisition request was rejected. A job limit may have been reached.) } );
+		return;
+	}
+	$self->_print_alignment_wait( $job_id, $count, { acquisition => 1 } );
+	return;
+}
+
+sub _reuse_pending_acquisition {
+	my ( $self, $submission, $count ) = @_;
+	my $manager = $self->{'jobManager'};
+	my $job_ids = $manager->find_reusable_jobs($submission);
+	foreach my $job_id ( @{ $job_ids // [] } ) {
+		my $task = $self->_get_authorised_acquisition_job($job_id);
+		next if !$task;
+		my $status = $task->{'job'}->{'status'};
+		next if $status ne 'submitted' && $status ne 'started';
+		next
+		  if ( $task->{'params'}->{'selection_digest'} // q() ) ne $submission->{'parameters'}->{'selection_digest'};
+		$self->_print_alignment_wait( $job_id, $count, { acquisition => 1 } );
+		return 1;
+	}
+	return;
+}
+
 sub _start_alignment {
 	my ( $self, $context, $records, $options ) = @_;
 	$options //= {};
@@ -1176,14 +1262,14 @@ sub _get_alignment_submission_data {
 	return $data;
 }
 
-sub _get_authorised_alignment_job {
-	my ( $self, $job_id ) = @_;
+sub _get_authorised_sequence_job {
+	my ( $self, $job_id, $module ) = @_;
 	return if !defined $job_id;
 	return if $job_id !~ /\ABIGSdb_[0-9_]+\z/x;
 	my $manager = $self->{'jobManager'};
 	my $job     = $manager->get_job($job_id);
 	return if !$job;
-	return if $job->{'module'} ne 'SequenceAlignment';
+	return if $job->{'module'} ne $module;
 	return if $job->{'dbase_config'} ne $self->{'instance'};
 	my $username = $self->{'username'} // q();
 	return if ( $job->{'username'} // q() ) ne $username;
@@ -1218,29 +1304,85 @@ sub _get_authorised_alignment_job {
 		}
 	}
 	return if !$allowed;
-	if ( ( $params->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
-		return if $self->{'system'}->{'dbtype'} ne 'isolates';
-		return if !$self->_is_isolate_alignment_accessible($job_id);
-	}
 	return {
 		job    => $job,
 		params => $params
 	};
 }
 
+sub _get_authorised_alignment_job {
+	my ( $self, $job_id ) = @_;
+	my $task = $self->_get_authorised_sequence_job( $job_id, 'SequenceAlignment' );
+	return if !$task;
+	if ( ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
+		return if !$self->_is_isolate_database;
+		return if !$self->_is_isolate_alignment_accessible($job_id);
+	}
+	return $task;
+}
+
+sub _get_authorised_acquisition_job {
+	my ( $self, $job_id ) = @_;
+	return if !$self->_is_isolate_database;
+	my $task = $self->_get_authorised_sequence_job( $job_id, 'SequenceAcquisition' );
+	return if !$task;
+	return if ( $task->{'params'}->{'dataset_type'}    // q() ) ne 'isolate_sequences';
+	return if ( $task->{'params'}->{'dataset_version'} // q() ) ne '1';
+	return $task;
+}
+
+sub _get_acquisition_metadata {
+	my ( $self, $job_id, $task ) = @_;
+	return if !$task || $task->{'job'}->{'status'} ne 'finished';
+	my $manager = $self->{'jobManager'};
+	my $params  = $task->{'params'};
+	my $ids     = $manager->get_job_data( $job_id, 'isolate_ids' );
+	return if ref $ids ne 'ARRAY' || !@$ids;
+	return
+	  if sha256_hex( join ',', @$ids ) ne ( $params->{'selection_digest'} // q() );
+	my $provider  = $self->_get_isolate_dataset_provider;
+	my $validated = $provider->validate_isolate_ids($ids);
+	return if @{ $validated->{'invalid'} };
+	return if @{ $validated->{'valid'} } != @$ids;
+	my $metadata = $manager->get_job_data( $job_id, 'dataset_metadata' );
+	return if ref $metadata ne 'HASH';
+	return if ( $metadata->{'version'}      // q() ) ne '1';
+	return if ( $metadata->{'dataset_type'} // q() ) ne 'isolate_sequences';
+	return if ( $metadata->{'locus'}        // q() ) ne $params->{'locus'};
+	return if ref $metadata->{'options'} ne 'HASH';
+	return if ref $metadata->{'counts'} ne 'HASH';
+	return if ref $metadata->{'counts'}->{'source_counts'} ne 'HASH';
+	return
+	  if ( $metadata->{'options'}->{'source'} // q() ) ne ( $params->{'source'} // q() );
+	return
+	  if ( $metadata->{'options'}->{'exclude_incompletes'} // q() ) ne ( $params->{'exclude_incompletes'} // q() );
+	return
+	  if ( $metadata->{'selected_isolate_count'} // -1 ) != @$ids;
+	return if !$manager->job_data_exists( $job_id, 'input' );
+	return if !$manager->job_data_exists( $job_id, 'membership' );
+	return $metadata;
+}
+
 sub _analysis_status {
 	my ($self) = @_;
 	my $job_id = $self->{'cgi'}->param('job_id');
-	my $task   = $self->_get_authorised_alignment_job($job_id);
+	my $task   = $self->_get_authorised_acquisition_job($job_id);
+	if ($task) {
+		say encode_json( $self->_get_alignment_status( $job_id, $task, { acquisition => 1 } ) );
+		return;
+	}
+	$task = $self->_get_authorised_alignment_job($job_id);
 	say encode_json( $self->_get_alignment_status( $job_id, $task ) );
 	return;
 }
 
 sub _get_alignment_status {
-	my ( $self, $job_id, $task ) = @_;
+	my ( $self, $job_id, $task, $options ) = @_;
+	$options //= {};
+	my $label = $options->{'acquisition'} ? 'sequence acquisition' : 'alignment';
 	return {
 		status  => 'unavailable',
-		message => 'The alignment task is unavailable or has expired.'
+		message => "The $label task is unavailable or has expired."
 	} if !$task;
 	my $job    = $task->{'job'};
 	my $status = $job->{'status'};
@@ -1251,28 +1393,41 @@ sub _get_alignment_status {
 	  if $status eq 'submitted';
 	return {
 		status => 'running',
-		stage  => $job->{'stage'} // 'Preparing alignment'
+		stage  => $job->{'stage'} // "Preparing $label"
 	} if $status eq 'started';
 	return { status => 'finished' } if $status eq 'finished';
 	return {
 		status  => 'cancelled',
-		message => 'The alignment task was cancelled.'
+		message => "The $label task was cancelled."
 	} if $status eq 'cancelled';
 	return {
 		status  => 'rejected',
-		message => 'The alignment request was rejected. A job limit may have been reached.'
+		message => "The $label request was rejected. A job limit may have been reached."
 	  }
 	  if $status =~ /\Arejected/x;
 	return {
 		status  => 'failed',
-		message => 'Sequence alignment failed.'
+		message => $options->{'acquisition'}
+		? 'Sequence acquisition failed.'
+		: 'Sequence alignment failed.'
 	};
 }
 
 sub _analysis_results {
 	my ($self) = @_;
 	my $job_id = $self->{'cgi'}->param('job_id');
-	my $task   = $self->_get_authorised_alignment_job($job_id);
+	my $task   = $self->_get_authorised_acquisition_job($job_id);
+	if ($task) {
+		if ( !$self->_print_completed_acquisition( $job_id, $task ) ) {
+			$self->print_bad_status(
+				{
+					message => q(The acquired dataset is unavailable, incomplete or has expired.)
+				}
+			);
+		}
+		return;
+	}
+	$task = $self->_get_authorised_alignment_job($job_id);
 	if ( !$task || $task->{'job'}->{'status'} ne 'finished' ) {
 		$self->print_bad_status( { message => q(Alignment results are not available.) } );
 		return;
@@ -1310,6 +1465,17 @@ sub _print_completed_alignment {
 	return 1;
 }
 
+sub _print_completed_acquisition {
+	my ( $self, $job_id, $task ) = @_;
+	my $metadata = $self->_get_acquisition_metadata( $job_id, $task );
+	return if !$metadata;
+	$self->_print_isolate_dataset_summary($metadata);
+	if ( !$metadata->{'counts'}->{'distinct_sequences'} ) {
+		$self->print_bad_status( { message => q(No sequences are available for the selected locus and isolates.) } );
+	}
+	return 1;
+}
+
 sub _reuse_alignment {
 	my ( $self, $submission, $count ) = @_;
 	my $manager = $self->{'jobManager'};
@@ -1335,7 +1501,9 @@ sub _reuse_alignment {
 }
 
 sub _print_alignment_wait {
-	my ( $self, $job_id, $count ) = @_;
+	my ( $self, $job_id, $count, $options ) = @_;
+	$options //= {};
+	my $unit = $options->{'acquisition'} ? 'isolates' : 'allele sequences';
 	say q(<div class="box" id="locus_alignment_results">);
 	say qq(<div id="locus_alignment_wait" data-job-id="$job_id" ) . qq(data-instance="$self->{'instance'}">);
 	say q(<div style="display:flex;align-items:center;gap:1.5em;padding:1em">);
@@ -1344,7 +1512,7 @@ sub _print_alignment_wait {
 	say q(<div>);
 	say q(<p id="locus_alignment_status" role="status" aria-live="polite">)
 	  . q(Waiting for an available processing slot.</p>);
-	say qq(<p>$count allele sequences selected.</p>);
+	say qq(<p>$count $unit selected.</p>);
 	say q(<p>Elapsed time: <span id="locus_alignment_elapsed">0</span> seconds.</p>);
 	say q(</div></div>);
 	say q(<p class="comment">Results will appear automatically when processing finishes. )
