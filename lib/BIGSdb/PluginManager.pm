@@ -20,6 +20,7 @@ package BIGSdb::PluginManager;
 use strict;
 use warnings;
 use BIGSdb::Exceptions;
+use BIGSdb::Offline::ServiceManager;
 use List::MoreUtils qw(any none);
 use JSON;
 use Config::Tiny;
@@ -32,6 +33,11 @@ sub new {    ## no critic (RequireArgUnpacking)
 	$self->{'plugins'}    = {};
 	$self->{'attributes'} = {};
 	bless( $self, $class );
+	$self->{'serviceManager'} = BIGSdb::Offline::ServiceManager->new(
+		{
+			config => $self->{'config'}
+		}
+	);
 	$self->initiate;
 	return $self;
 }
@@ -388,7 +394,43 @@ sub _has_required_lincode_scheme {
 	return $self->{'cache'}->{'has_required_lincode_scheme'};
 }
 
+sub has_required_items {
+	my ( $self, $required_attr ) = @_;
+	return $self->_has_required_item($required_attr);
+}
+
 sub _has_required_item {
+	my ( $self, $required_attr ) = @_;
+	return $self->_check_requirements( $required_attr, {} );
+}
+
+sub _check_requirements {
+	my ( $self, $required_attr, $checking ) = @_;
+	return 1 if !$required_attr;
+	my $manager = $self->{'serviceManager'};
+	my @config_requirements;
+	foreach my $requirement ( split /,/x, $required_attr ) {
+		$requirement =~ s/\A\s+|\s+\z//gx;
+		next if !length $requirement;
+		if ( $manager && $manager->is_service($requirement) ) {
+			return 0 if $checking->{$requirement};
+			local $checking->{$requirement} = 1;
+			return 0
+			  if !$manager->is_available(
+				$requirement,
+				sub {
+					my ($requires) = @_;
+					return $self->_check_requirements( $requires, $checking );
+				}
+			  );
+		} else {
+			push @config_requirements, $requirement;
+		}
+	}
+	return $self->_has_required_config_item( join ',', @config_requirements );
+}
+
+sub _has_required_config_item {
 	my ( $self, $required_attr ) = @_;
 	my %requires = (
 		ref_db                 => 'ref_?db',

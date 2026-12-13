@@ -23,6 +23,7 @@ use 5.010;
 use parent qw(BIGSdb::Offline::Script BIGSdb::Page);
 use BIGSdb::Exceptions;
 use BIGSdb::OfflineJobManager;
+use BIGSdb::Offline::ServiceManager;
 use BIGSdb::PluginManager;
 use BIGSdb::Parser;
 use BIGSdb::Constants qw(DEFAULT_DOMAIN);
@@ -78,6 +79,18 @@ sub _initiate_db {
 	return;
 }
 
+sub _initiate_service_manager {
+	my ( $self, $job ) = @_;
+	my %context = map { $_ => $self->{$_} } qw(
+	  system config datastore db jobManager
+	  dataConnector contigManager instance
+	  lib_dir config_dir dbase_config_dir curate
+	);
+	$context{'username'} = $job->{'username'};
+	$self->{'serviceManager'} = BIGSdb::Offline::ServiceManager->new( \%context );
+	return;
+}
+
 sub run_script {
 	my ($self) = @_;
 	if ( !defined $self->{'jobManager'} ) {
@@ -107,9 +120,15 @@ sub run_script {
 	$self->{'system'}->{'set_id'} = $params->{'set_id'};
 	$self->{'curate'} = 1 if $params->{'curate'};
 	$self->initiate_view( $job->{'username'} );
-	my $attributes = $self->{'pluginManager'}->get_plugin_attributes( $job->{'module'} );
+	$self->_initiate_service_manager($job);
+	my $module     = $job->{'module'};
+	my $is_service = $self->{'serviceManager'}->is_service($module);
+	my $attributes =
+	  $is_service
+	  ? {}
+	  : $self->{'pluginManager'}->get_plugin_attributes($module);
 
-	if ( ( $attributes->{'language'} // q() ) eq 'Python' ) {
+	if ( !$is_service && ( $attributes->{'language'} // q() ) eq 'Python' ) {
 		if ( $self->_python_plugins_enabled ) {
 			my $appender     = Log::Log4perl->appender_by_name('A1');
 			my $log_filename = $appender->{'filename'} // '/var/log/bigsdb_jobs.log';
@@ -122,9 +141,9 @@ sub run_script {
 			$self->{'logger'}->logdie('Python plugins are not enabled');
 		}
 	} else {
-		my $plugin = $self->{'pluginManager'}->get_plugin( $job->{'module'} );
 		try {
-			$plugin->run_job( $job_id, $params );
+			my $handler = $self->_get_perl_job_handler($module);
+			$handler->run_job( $job_id, $params );
 		} catch {
 			if ( $_->isa('BIGSdb::Exception::Plugin') ) {
 				$self->{'logger'}->debug($_);
@@ -152,6 +171,24 @@ sub run_script {
 	return;
 }
 
+sub _get_perl_job_handler {
+	my ( $self, $module ) = @_;
+	my $manager = $self->{'serviceManager'};
+	if ( $manager->is_service($module) ) {
+		my $available = $manager->is_available(
+			$module,
+			sub {
+				my ($requires) = @_;
+				return $self->{'pluginManager'}->has_required_items($requires);
+			}
+		);
+		BIGSdb::Exception::Plugin->throw('Required computational service is unavailable.')
+		  if !$available;
+		return $manager->get_service($module);
+	}
+	return $self->{'pluginManager'}->get_plugin($module);
+}
+
 sub _python_plugins_enabled {
 	my ($self) = @_;
 	my $python_config = "$self->{'config_dir'}/python_plugins.json";
@@ -165,6 +202,7 @@ sub _notify_user {
 	my ( $self, $job_id ) = @_;
 	return if !$self->{'config'}->{'smtp_server'};
 	my $job        = $self->{'jobManager'}->get_job($job_id);
+	return if $self->{'serviceManager'}->is_service( $job->{'module'} );
 	my $attributes = $self->{'pluginManager'}->get_plugin_attributes( $job->{'module'} );
 	return if $attributes && $attributes->{'internal_job'};
 	my $params = $self->{'jobManager'}->get_job_params($job_id);
