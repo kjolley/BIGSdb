@@ -3,10 +3,10 @@ use strict;
 use warnings;
 use 5.010;
 use Test::More;
-use Storable      qw(dclone);
+use Storable qw(dclone);
+use BIGSdb::Offline::Services::SequenceAlignment;
 use Log::Log4perl qw(:easy);
 Log::Log4perl->easy_init($OFF);
-use BIGSdb::Plugins::SequenceAlignment;
 {
 
 	package MockAlignmentJobManager;
@@ -43,14 +43,17 @@ sub make_plugin {
 		jobManager => $manager,
 		config     => {}
 	  },
-	  'BIGSdb::Plugins::SequenceAlignment';
+	  'BIGSdb::Offline::Services::SequenceAlignment';
 }
-subtest 'Internal plugin attributes' => sub {
-	my $plugin     = make_plugin( [] );
-	my $attributes = $plugin->get_attributes;
-	ok( $attributes->{'internal_job'}, 'Internal job attribute set' );
-	is( $attributes->{'module'},  'SequenceAlignment', 'Correct module name' );
-	is( $attributes->{'section'}, q(),                 'No interactive section' );
+subtest 'Sequence alignment service attributes' => sub {
+	my $service    = BIGSdb::Offline::Services::SequenceAlignment->new( {} );
+	my $attributes = $service->get_attributes;
+	isa_ok( $service, 'BIGSdb::Offline::Service' );
+	ok( !$service->isa('BIGSdb::Plugin'), 'Service is not a web plugin' );
+	ok( !$service->can('run'),            'No direct web execution method' );
+	is( $attributes->{'name'},     'Sequence alignment',   'Service name retained' );
+	is( $attributes->{'requires'}, 'aligner,offline_jobs', 'Service declares computational dependencies' );
+	ok( !exists $attributes->{'internal_job'}, 'Internal plugin attribute no longer required' );
 };
 subtest 'Successful DNA alignment job' => sub {
 	my $records  = [ { id => '1', sequence => 'ACGT' }, { id => '2', sequence => 'AGT' } ];
@@ -58,7 +61,7 @@ subtest 'Successful DNA alignment job' => sub {
 	my $plugin   = make_plugin($records);
 	{
 		no warnings 'redefine';
-		local *BIGSdb::Plugins::SequenceAlignment::align_sequences = sub {
+		local *BIGSdb::Offline::Services::SequenceAlignment::align_sequences = sub {
 			return [ { id => '1', sequence => 'ACGT' }, { id => '2', sequence => 'A-GT' } ];
 		};
 		$plugin->run_job(
@@ -95,7 +98,7 @@ subtest 'Peptide alignment job' => sub {
 	my $plugin = make_plugin( [ { id => '1', sequence => 'MAK' }, { id => '2', sequence => 'MK' } ] );
 	{
 		no warnings 'redefine';
-		local *BIGSdb::Plugins::SequenceAlignment::align_sequences = sub {
+		local *BIGSdb::Offline::Services::SequenceAlignment::align_sequences = sub {
 			return [ { id => '1', sequence => 'MAK' }, { id => '2', sequence => 'M-K' } ];
 		};
 		$plugin->run_job( 'test_job', { data_type => 'peptide' } );
@@ -130,7 +133,7 @@ subtest 'Aligner failure' => sub {
 	my $plugin = make_plugin( [ { id => '1', sequence => 'ACGT' }, { id => '2', sequence => 'AGT' } ] );
 	{
 		no warnings 'redefine';
-		local *BIGSdb::Plugins::SequenceAlignment::align_sequences = sub {
+		local *BIGSdb::Offline::Services::SequenceAlignment::align_sequences = sub {
 			die "Simulated aligner failure\n";
 		};
 		eval { $plugin->run_job( 'test_job', { data_type => 'DNA' } ); };
@@ -145,7 +148,7 @@ subtest 'Result storage failure' => sub {
 	$plugin->{'jobManager'}->{'fail_storage'} = 1;
 	{
 		no warnings 'redefine';
-		local *BIGSdb::Plugins::SequenceAlignment::align_sequences = sub {
+		local *BIGSdb::Offline::Services::SequenceAlignment::align_sequences = sub {
 			return [ { id => '1', sequence => 'ACGT' } ];
 		};
 		eval { $plugin->run_job( 'test_job', { data_type => 'DNA' } ); };
@@ -188,7 +191,7 @@ subtest 'Variable-length protein alignment' => sub {
 	my $plugin = make_plugin( [ { id => '1', sequence => 'ATGAAAGCT' }, { id => '2', sequence => 'ATGAAA' } ] );
 	{
 		no warnings 'redefine';
-		local *BIGSdb::Plugins::SequenceAlignment::align_protein_sequences = sub {
+		local *BIGSdb::Offline::Services::SequenceAlignment::align_protein_sequences = sub {
 			my ($records) = @_;
 			is( scalar @$records, 2, 'Distinct proteins passed to aligner' );
 			return [ map { +{ %$_, sequence => length( $_->{'sequence'} ) == 2 ? 'MK-' : $_->{'sequence'} } }
@@ -273,7 +276,7 @@ subtest 'Weighted isolate sequence alignment' => sub {
 	);
 	{
 		no warnings 'redefine';
-		local *BIGSdb::Plugins::SequenceAlignment::align_sequences = sub {
+		local *BIGSdb::Offline::Services::SequenceAlignment::align_sequences = sub {
 			my ($records) = @_;
 			return [ { %{ $records->[0] }, sequence => 'ACGT' }, { %{ $records->[1] }, sequence => 'A-GT' } ];
 		};

@@ -3,9 +3,9 @@ use strict;
 use warnings;
 use 5.010;
 use Test::More;
+use BIGSdb::Offline::Services::SequenceAcquisition;
 use Log::Log4perl qw(:easy);
-use BIGSdb::Plugins::SequenceAcquisition;
-Log::Log4perl->easy_init($OFF);
+ Log::Log4perl->easy_init($OFF);
 {
 
 	package MockAcquisitionJobManager;
@@ -60,7 +60,7 @@ Log::Log4perl->easy_init($OFF);
 {
 
 	package MockSequenceAcquisition;
-	use parent qw(BIGSdb::Plugins::SequenceAcquisition);
+	use parent qw(BIGSdb::Offline::Services::SequenceAcquisition);
 
 	sub _get_dataset_provider {
 		my ($self) = @_;
@@ -126,10 +126,10 @@ sub make_plugin {
 	  },
 	  'MockAcquisitionProvider';
 	my $plugin = bless {
-		jobManager    => $manager,
-		datastore     => $datastore,
-		provider      => $provider,
-		system        => {
+		jobManager => $manager,
+		datastore  => $datastore,
+		provider   => $provider,
+		system     => {
 			dbtype => 'isolates',
 			view   => 'accessible_isolates'
 		}
@@ -147,12 +147,15 @@ sub make_params {
 		dataset_version => 2
 	};
 }
-subtest 'Internal acquisition service attributes' => sub {
-	my ($plugin) = make_plugin();
-	my $attributes = $plugin->get_attributes;
-	ok( $attributes->{'internal_job'}, 'Internal computational service' );
-	is( $attributes->{'dbtype'},   'isolates',     'Isolate databases only' );
-	is( $attributes->{'requires'}, 'offline_jobs', 'No aligner dependency' );
+subtest 'Sequence acquisition service attributes' => sub {
+	my $service    = BIGSdb::Offline::Services::SequenceAcquisition->new( {} );
+	my $attributes = $service->get_attributes;
+	isa_ok( $service, 'BIGSdb::Offline::Service' );
+	ok( !$service->isa('BIGSdb::Plugin'), 'Service is not a web plugin' );
+	ok( !$service->can('run'),            'No direct web execution method' );
+	is( $attributes->{'name'},     'Sequence acquisition', 'Service name retained' );
+	is( $attributes->{'requires'}, 'offline_jobs',         'Acquisition does not require an aligner' );
+	ok( !exists $attributes->{'internal_job'}, 'Internal plugin attribute no longer required' );
 };
 subtest 'Successful sequence acquisition' => sub {
 	my ( $plugin, $manager, $provider ) = make_plugin();
@@ -212,18 +215,18 @@ subtest 'Acquisition failure does not publish results' => sub {
 };
 subtest 'Invalid acquisition requests' => sub {
 	my @cases = (
-{
-	name   => 'Unsupported dataset version',
-	params => { dataset_version => 1 }
-},
-{
-	name   => 'Invalid dataset type',
-	params => { dataset_type => 'other_dataset' }
-},
-{
-	name   => 'Incorrect locus data type',
-	params => { data_type => 'peptide' }
-},
+		{
+			name   => 'Unsupported dataset version',
+			params => { dataset_version => 1 }
+		},
+		{
+			name   => 'Invalid dataset type',
+			params => { dataset_type => 'other_dataset' }
+		},
+		{
+			name   => 'Incorrect locus data type',
+			params => { data_type => 'peptide' }
+		},
 		{
 			name   => 'Unavailable locus',
 			params => { locus => 'unavailable' }
@@ -273,35 +276,26 @@ subtest 'Sequence definition database rejected' => sub {
 subtest 'Peptide acquisition' => sub {
 	my ( $plugin, $manager, $provider ) = make_plugin();
 	$plugin->{'datastore'}->{'locus_info'}->{'test_locus'}->{'data_type'} = 'peptide';
-	$provider->{'dataset'}->{'data_type'} = 'peptide';
-	$provider->{'dataset'}->{'records'}->[0]->{'sequence'} = 'MK';
-
+	$provider->{'dataset'}->{'data_type'}                                 = 'peptide';
+	$provider->{'dataset'}->{'records'}->[0]->{'sequence'}                = 'MK';
 	my $params = make_params();
 	$params->{'data_type'} = 'peptide';
-
 	$plugin->run_job( $job_id, $params );
-
-	is( $provider->{'calls'}, 1, 'Peptide dataset acquired' );
-	is(
-		$manager->{'data'}->{$job_id}->{'dataset_metadata'}->{'data_type'},
-		'peptide',
-		'Peptide data type retained'
-	);
+	is( $provider->{'calls'},                                               1,         'Peptide dataset acquired' );
+	is( $manager->{'data'}->{$job_id}->{'dataset_metadata'}->{'data_type'}, 'peptide', 'Peptide data type retained' );
 };
 subtest 'Legacy acquisition job rejected' => sub {
 	my ( $plugin, $manager, $provider ) = make_plugin();
 	my $params = make_params();
 	$params->{'dataset_version'} = 1;
-	$params->{'source'} = 'seqbin';
-
+	$params->{'source'}          = 'seqbin';
 	my $success = eval {
 		$plugin->run_job( $job_id, $params );
 		1;
 	};
-
 	ok( !$success, 'Legacy acquisition rejected' );
 	isa_ok( $@, 'BIGSdb::Exception::Plugin' );
-	is( $provider->{'calls'}, 0, 'No acquisition attempted' );
+	is( $provider->{'calls'},      0, 'No acquisition attempted' );
 	is( $manager->{'batch_calls'}, 0, 'No resources published' );
 };
 done_testing;

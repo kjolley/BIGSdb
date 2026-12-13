@@ -77,7 +77,7 @@ sub get_attributes {
 		seqdb_type => 'sequences',
 		input      => 'query',
 		section    => 'postquery,analysis',
-		requires   => 'aligner,offline_jobs',
+		requires   => 'SequenceAlignment,SequenceAcquisition',
 		image      => '/images/plugins/LocusExplorer/screenshot.png',
 		order      => 50
 	);

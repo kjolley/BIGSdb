@@ -1,5 +1,5 @@
 #Written by Keith Jolley
-#Copyright (c) 2014-2023, University of Oxford
+#Copyright (c) 2014-2026, University of Oxford
 #E-mail: keith.jolley@biology.ox.ac.uk
 #
 #This file is part of Bacterial Isolate Genome Sequence Database (BIGSdb).
@@ -50,14 +50,14 @@ sub print_content {
 	my $days        = $self->{'config'}->{'results_deleted_days'} // 7;
 	my $days_plural = $days == 1 ? '' : 's';
 	say qq(<h1>Jobs - $desc database</h1>);
-	my $jobs = $self->{'jobManager'}->get_user_jobs( $self->{'instance'}, $self->{'username'}, $days );
+	my $jobs = $self->_get_visible_jobs($days);
 	my $user = $self->{'datastore'}->get_user_info_from_username( $self->{'username'} );
 	if ( !keys %$user ) {
 		$self->print_bad_status( { message => q(No information about current user.), navbar => 1 } );
 		return;
 	}
 	say q(<div class="box" id="resultstable"><div class="scrollable">);
-	say qq(<p>This page shows all offline jobs run by you in the past $days day$days_plural.<p>);
+	say qq(<p>This page shows offline plugin jobs run by you in the past $days day$days_plural.</p>);
 	say qq(<h2>User: $user->{'first_name'} $user->{'surname'}</h2>);
 	say q(<p>Click on the job id to see results. You can also cancel queued and running jobs.</p>);
 	say q(<table class="tablesorter" id="sortTable"><thead><tr><th class="sorter-false">Job</th>)
@@ -109,6 +109,17 @@ sub print_content {
 	say q(<p>This page will refresh every 60 seconds.</p>);
 	say q(</div>);
 	return;
+}
+
+sub _get_visible_jobs {
+	my ( $self, $days ) = @_;
+	my $jobs = $self->{'jobManager'}->get_user_jobs(
+		$self->{'instance'}, $self->{'username'}, $days
+	);
+	return [
+		grep { !$self->{'pluginManager'}->is_service( $_->{'module'} ) }
+		  @$jobs
+	];
 }
 
 sub _get_job_size_stats {

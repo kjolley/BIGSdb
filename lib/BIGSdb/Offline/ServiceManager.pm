@@ -35,7 +35,10 @@ sub new {
 }
 
 sub _get_registry {
-	return {};
+	return {
+		SequenceAlignment   => 'BIGSdb::Offline::Services::SequenceAlignment',
+		SequenceAcquisition => 'BIGSdb::Offline::Services::SequenceAcquisition'
+	};
 }
 
 sub is_service {

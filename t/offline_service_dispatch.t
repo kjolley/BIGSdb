@@ -121,4 +121,44 @@ subtest 'Unknown job handler rejected' => sub {
 	ok( !$success, 'Unknown module rejected' );
 	isa_ok( $@, 'BIGSdb::Exception::Plugin::Invalid' );
 };
+subtest 'Production computational service dispatch' => sub {
+	my $config = {
+		aligner => 'mafft',
+		jobs_db => 'bigsdb_jobs'
+	};
+	my $system = {
+		dbtype => 'isolates',
+		view   => 'temp_view',
+		set_id => 2
+	};
+	my $datastore       = {};
+	my $job_manager     = {};
+	my $service_manager = BIGSdb::Offline::ServiceManager->new(
+		{
+			config     => $config,
+			system     => $system,
+			datastore  => $datastore,
+			jobManager => $job_manager,
+			username   => 'test_user'
+		}
+	);
+	my $plugin_manager = bless {
+		config         => $config,
+		serviceManager => $service_manager
+	  },
+	  'BIGSdb::PluginManager';
+	my $runner = bless {
+		serviceManager => $service_manager,
+		pluginManager  => $plugin_manager
+	  },
+	  'BIGSdb::Offline::RunJobs';
+	foreach my $name (qw(SequenceAlignment SequenceAcquisition)) {
+		my $handler = $runner->_get_perl_job_handler($name);
+		isa_ok( $handler, "BIGSdb::Offline::Services::$name" );
+		is( $handler->{'system'},     $system,      'Effective system context retained' );
+		is( $handler->{'datastore'},  $datastore,   'Worker datastore retained' );
+		is( $handler->{'jobManager'}, $job_manager, 'Worker job manager retained' );
+		is( $handler->{'username'},   'test_user',  'Worker username retained' );
+	}
+};
 done_testing;

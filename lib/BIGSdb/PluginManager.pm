@@ -187,7 +187,6 @@ sub get_plugin_categories {
 	  )
 	{
 		my $attr = $self->{'attributes'}->{$_};
-		next if $attr->{'internal_job'};
 		next if $attr->{'section'} !~ /$section/x;
 		next if $attr->{'dbtype'}  !~ /$dbtype/x;
 		next
@@ -281,7 +280,6 @@ sub get_appropriate_plugin_names {
 	{
 		next if $restricted->{$plugin};
 		my $attr = $self->{'attributes'}->{$plugin};
-		next if $attr->{'internal_job'};
 		next if !$self->_has_required_item( $attr->{'requires'} );
 		next if !$self->_matches_required_fields( $attr->{'requires'} );
 		next if !$self->_has_required_genome( $attr->{'requires'}, $options );
@@ -476,6 +474,12 @@ sub _is_matching_category {
 	return 1 if $category eq 'none' && !$plugin_category;
 	return 1 if $category eq $plugin_category;
 	return;
+}
+
+sub is_service {
+	my ( $self, $name ) = @_;
+	return 0 if !$self->{'serviceManager'};
+	return $self->{'serviceManager'}->is_service($name);
 }
 
 sub is_plugin {

@@ -1,5 +1,4 @@
-#SequenceAlignment.pm - Internal multiple sequence alignment service
-#for BIGSdb
+#SequenceAlignment.pm - Computational service for BIGSdb
 #Written by Keith Jolley
 #Copyright (c) 2026, University of Oxford
 #E-mail: keith.jolley@biology.ox.ac.uk
@@ -18,11 +17,11 @@
 #
 #You should have received a copy of the GNU General Public License
 #along with BIGSdb.  If not, see <http://www.gnu.org/licenses/>.
-package BIGSdb::Plugins::SequenceAlignment;
+package BIGSdb::Offline::Services::SequenceAlignment;
 use strict;
 use warnings;
 use 5.010;
-use parent qw(BIGSdb::Plugin);
+use parent qw(BIGSdb::Offline::Service);
 use BIGSdb::Exceptions;
 use BIGSdb::Plugins::Helpers::SequenceAlignment qw(
   align_sequences
@@ -36,28 +35,17 @@ use BIGSdb::SequenceAnalysis qw(
 );
 use Log::Log4perl qw(get_logger);
 use Try::Tiny;
-my $logger = get_logger('BIGSdb.Plugins.SequenceAlignment');
+my $logger = get_logger('BIGSdb.Offline.Services');
 use constant MAX_SEQUENCES => 5000;
 use constant MAX_RESIDUES  => 10_000_000;
 
 sub get_attributes {
 	return {
-		name         => 'Sequence alignment',
-		description  => 'Internal multiple sequence alignment service',
-		module       => 'SequenceAlignment',
-		version      => '1.0.0',
-		dbtype       => 'sequences,isolates',
-		seqdb_type   => 'sequences,schemes',
-		section      => q(),
-		requires     => 'aligner,offline_jobs',
-		internal_job => 1
+		name        => 'Sequence alignment',
+		description => 'Multiple sequence alignment and translation service',
+		version     => '1.0.0',
+		requires    => 'aligner,offline_jobs'
 	};
-}
-
-sub run {
-	my ($self) = @_;
-	$self->print_bad_status( { message => q(This plugin is an internal computational service.) } );
-	return;
 }
 
 sub run_job {

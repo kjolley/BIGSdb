@@ -1,3 +1,4 @@
+#SequenceAcquisition.pm - Computational service for BIGSdb
 #Written by Keith Jolley
 #Copyright (c) 2026, University of Oxford
 #E-mail: keith.jolley@biology.ox.ac.uk
@@ -16,34 +17,24 @@
 #
 #You should have received a copy of the GNU General Public License
 #along with BIGSdb.  If not, see <http://www.gnu.org/licenses/>.
-package BIGSdb::Plugins::SequenceAcquisition;
+package BIGSdb::Offline::Services::SequenceAcquisition;
 use strict;
 use warnings;
 use 5.010;
-use parent qw(BIGSdb::Plugin);
+use parent qw(BIGSdb::Offline::Service);
 use BIGSdb::Exceptions;
 use BIGSdb::IsolateSequenceDataset;
 use Log::Log4perl qw(get_logger);
 use Try::Tiny;
-my $logger = get_logger('BIGSdb.Plugins.SequenceAcquisition');
+my $logger = get_logger('BIGSdb.Offline.Services');
 
 sub get_attributes {
 	return {
-		name         => 'Sequence acquisition',
-		description  => 'Internal isolate sequence acquisition service',
-		module       => 'SequenceAcquisition',
-		version      => '1.0.0',
-		dbtype       => 'isolates',
-		section      => q(),
-		requires     => 'offline_jobs',
-		internal_job => 1
+		name        => 'Sequence acquisition',
+		description => 'Acquisition of designated allele sequences from isolate databases',
+		version     => '1.0.0',
+		requires    => 'offline_jobs'
 	};
-}
-
-sub run {
-	my ($self) = @_;
-	$self->print_bad_status( { message => q(This plugin is an internal computational service.) } );
-	return;
 }
 
 sub run_job {

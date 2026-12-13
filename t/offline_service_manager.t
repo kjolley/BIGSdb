@@ -116,7 +116,6 @@ $INC{'TestCircularServiceA.pm'}   = __FILE__;
 $INC{'TestCircularServiceB.pm'}   = __FILE__;
 $INC{'TestInvalidService.pm'}     = __FILE__;
 ## use critic
-
 sub make_service_manager {
 	my ($context) = @_;
 	$context //= {};
@@ -132,10 +131,63 @@ sub make_plugin_manager {
 	  },
 	  'BIGSdb::PluginManager';
 }
-subtest 'Production registry initially empty' => sub {
+subtest 'Production computational services registered' => sub {
 	my $manager = BIGSdb::Offline::ServiceManager->new( {} );
-	ok( !$manager->is_service('SequenceAlignment'),   'Alignment remains a conventional internal plugin' );
-	ok( !$manager->is_service('SequenceAcquisition'), 'Acquisition remains a conventional internal plugin' );
+	foreach my $name (qw(SequenceAlignment SequenceAcquisition)) {
+		ok( $manager->is_service($name), "$name registered" );
+		my $service = $manager->get_service($name);
+		isa_ok( $service, "BIGSdb::Offline::Services::$name" );
+		isa_ok( $service, 'BIGSdb::Offline::Service' );
+		ok( !$service->isa('BIGSdb::Plugin'), "$name does not inherit from Plugin" );
+	}
+	ok( !$manager->is_service('LocusExplorer'), 'Locus Explorer remains a conventional plugin' );
+	ok( !$manager->is_service('BIGSdb::Offline::Services::SequenceAlignment'),
+		'Package name is not a logical service identifier' );
+};
+subtest 'Production service dependency resolution' => sub {
+	my $config = {
+		aligner => 'mafft',
+		jobs_db => 'bigsdb_jobs'
+	};
+	my $manager = bless {
+		config         => $config,
+		serviceManager => BIGSdb::Offline::ServiceManager->new( { config => $config } )
+	  },
+	  'BIGSdb::PluginManager';
+	ok( $manager->has_required_items('SequenceAlignment'),   'Alignment service available' );
+	ok( $manager->has_required_items('SequenceAcquisition'), 'Acquisition service available' );
+	ok( $manager->has_required_items('SequenceAlignment,SequenceAcquisition'),
+		'Combined Locus Explorer requirements satisfied' );
+	delete $config->{'aligner'};
+	ok( !$manager->has_required_items('SequenceAlignment'),  'Alignment unavailable without aligner' );
+	ok( $manager->has_required_items('SequenceAcquisition'), 'Acquisition remains available without aligner' );
+	ok( !$manager->has_required_items('SequenceAlignment,SequenceAcquisition'),
+		'Combined requirements not satisfied without aligner' );
+	$config->{'aligner'} = 'mafft';
+	delete $config->{'jobs_db'};
+
+	foreach my $name (qw(SequenceAlignment SequenceAcquisition)) {
+		ok( !$manager->has_required_items($name), "$name unavailable without jobs database" );
+	}
+};
+subtest 'Plugin and service identities are distinct' => sub {
+	my $manager = bless {
+		attributes => {
+			LocusExplorer => {
+				name => 'Locus Explorer'
+			}
+		},
+		serviceManager => BIGSdb::Offline::ServiceManager->new( {} )
+	  },
+	  'BIGSdb::PluginManager';
+	ok( $manager->is_plugin('LocusExplorer'),   'Locus Explorer recognised as plugin' );
+	ok( !$manager->is_service('LocusExplorer'), 'Locus Explorer is not a service' );
+	foreach my $name (qw(SequenceAlignment SequenceAcquisition)) {
+		ok( $manager->is_service($name), "$name recognised as service" );
+		ok( !$manager->is_plugin($name), "$name not recognised as web plugin" );
+	}
+	is_deeply( [ sort keys %{ $manager->get_installed_plugins } ],
+		['LocusExplorer'], 'Service identities excluded from installed plugin catalogue' );
 };
 subtest 'Registered service discovery' => sub {
 	my $manager = make_service_manager();

@@ -203,8 +203,6 @@ sub _notify_user {
 	return if !$self->{'config'}->{'smtp_server'};
 	my $job        = $self->{'jobManager'}->get_job($job_id);
 	return if $self->{'serviceManager'}->is_service( $job->{'module'} );
-	my $attributes = $self->{'pluginManager'}->get_plugin_attributes( $job->{'module'} );
-	return if $attributes && $attributes->{'internal_job'};
 	my $params = $self->{'jobManager'}->get_job_params($job_id);
 	return if !$params->{'enable_notifications'};
 	my $address = Email::Valid->address( $params->{'email'} );

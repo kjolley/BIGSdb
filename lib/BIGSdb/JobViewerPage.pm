@@ -355,6 +355,7 @@ sub print_content {
 	my $q      = $self->{'cgi'};
 	my $id     = $q->param('id');
 	if ( defined $id && $self->_is_internal_job($id) ) {
+		say q(<h1>Job status viewer</h1>);
 		$self->print_bad_status( { message => q(This job is managed by an interactive analysis plugin.) } );
 		return;
 	}
@@ -366,7 +367,7 @@ sub print_content {
 		$self->_tar_archive($id);
 		return;
 	}
-	print q(<h1>Job status viewer</h1>);
+	say q(<h1>Job status viewer</h1>);
 	if ( !defined $id || $id !~ /BIGSdb_\d+/x ) {
 		$self->print_bad_status( { message => q(The submitted job id is invalid.), navbar => 1 } );
 		return;
@@ -409,10 +410,7 @@ sub _is_internal_job {
 	my ( $self, $job_id ) = @_;
 	my $job = $self->{'jobManager'}->get_job($job_id);
 	return if !$job || !$job->{'module'};
-	return if !$self->{'pluginManager'}->is_plugin( $job->{'module'} );
-	my $attributes =
-	  $self->{'pluginManager'}->get_plugin_attributes( $job->{'module'} );
-	return $attributes->{'internal_job'} ? 1 : 0;
+	return $self->{'pluginManager'}->is_service( $job->{'module'} );
 }
 
 sub _print_output {
