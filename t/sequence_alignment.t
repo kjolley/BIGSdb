@@ -3,9 +3,8 @@ use strict;
 use warnings;
 use 5.010;
 use Test::More;
-use File::Temp qw(tempdir);
-use BIGSdb::Plugins::Helpers::SequenceAlignment
-  qw(write_fasta read_fasta align_sequences validate_alignment align_protein_sequences);
+use File::Temp                qw(tempdir);
+use BIGSdb::SequenceAlignment qw(write_fasta read_fasta align_sequences validate_alignment align_protein_sequences);
 my $dir    = tempdir( CLEANUP => 1 );
 my $input  = [ { id => 'a', sequence => 'ACGT', weight => 2 }, { id => 'b', sequence => 'AGT' } ];
 my $output = [ { id => 'b', sequence => 'a-gt' }, { id => 'a', sequence => 'ACGT' } ];
@@ -72,7 +71,7 @@ subtest 'Restore stops across alignment gaps' => sub {
 	my $records = [ { id => 'protein_1', sequence => 'MK*AX' }, { id => 'protein_2', sequence => 'MKAX' } ];
 	{
 		no warnings 'redefine';
-		local *BIGSdb::Plugins::Helpers::SequenceAlignment::align_sequences = sub {
+		local *BIGSdb::SequenceAlignment::align_sequences = sub {
 			($input) = @_;
 			is( $input->[0]->{'sequence'}, 'MKXAX', 'Stop masked before alignment' );
 			return [ { id => 'protein_1', sequence => 'MKXAX' }, { id => 'protein_2', sequence => 'MK-AX' } ];
@@ -80,6 +79,18 @@ subtest 'Restore stops across alignment gaps' => sub {
 		my $aligned = align_protein_sequences($records);
 		is( $aligned->[0]->{'sequence'}, 'MK*AX', 'Original stop restored' );
 		is( $aligned->[1]->{'sequence'}, 'MK-AX', 'Alignment gap retained' );
+	}
+};
+subtest 'Alignment helper is independent of execution framework' => sub {
+	ok( !BIGSdb::SequenceAlignment->isa('BIGSdb::Plugin'),           'Alignment helper is not a plugin' );
+	ok( !BIGSdb::SequenceAlignment->isa('BIGSdb::Offline::Service'), 'Alignment helper is not an offline service' );
+	ok( !BIGSdb::SequenceAlignment->can('run_job'), 'Alignment helper has no job execution interface' );
+	foreach my $function (
+		qw(write_fasta read_fasta align_sequences
+		validate_alignment align_protein_sequences)
+	  )
+	{
+		can_ok( 'BIGSdb::SequenceAlignment', $function );
 	}
 };
 done_testing;

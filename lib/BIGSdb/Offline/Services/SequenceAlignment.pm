@@ -23,7 +23,7 @@ use warnings;
 use 5.010;
 use parent qw(BIGSdb::Offline::Service);
 use BIGSdb::Exceptions;
-use BIGSdb::Plugins::Helpers::SequenceAlignment qw(
+use BIGSdb::SequenceAlignment qw(
   align_sequences
   align_protein_sequences
 );
