@@ -2763,7 +2763,15 @@ subtest 'Weighted isolate Codon usage chart data' => sub {
 	my %rscu = map { $_->{'label'} => $_->{'value'} } @{ $charts{'locus_codon_rscu_chart'}->{'data'} };
 	is( $rscu{'GCA (A)'}, 4, 'Alanine RSCU retained' );
 	is( $rscu{'GCC (A)'}, 0, 'Unused synonymous codon retained' );
-	ok( !exists $rscu{'TTT (F)'}, 'Absent amino acid excluded' );
+	ok( !exists $rscu{'TTT (F)'},                                 'Absent amino acid excluded' );
+	ok( !$charts{'locus_codon_gc_chart'}->{'property_colouring'}, 'GC chart does not support amino acid colouring' );
+
+	foreach my $id (qw(locus_codon_amino_acid_chart locus_codon_rscu_chart)) {
+		ok( $charts{$id}->{'property_colouring'}, "$id supports amino acid colouring" );
+		foreach my $datum ( @{ $charts{$id}->{'data'} } ) {
+			like( $datum->{'amino_acid'}, qr/\A[ACDEFGHIKLMNPQRSTVWY*]\z/x, 'Amino acid identity supplied' );
+		}
+	}
 };
 subtest 'Codon usage downloads preserve numerical values' => sub {
 	my $plugin = make_versioned_isolate_plugin();
@@ -2848,5 +2856,104 @@ subtest 'Isolate Codon usage reuses acquisition across weighting modes' => sub {
 		like( $html, qr/isolate_codon_summary/x, "Codon usage rendered for $weighting" );
 		is( $manager->{'add_job_calls'} // 0, 0, "No new job for $weighting" );
 	}
+};
+subtest 'Completed acquisition analytical dispatch' => sub {
+	foreach my $analysis (qw(overview snp codon translate)) {
+		my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+		$plugin->{'config'}->{'jobs_db'}    = 'test_jobs';
+		$plugin->{'config'}->{'mafft_path'} = '/usr/bin/mafft';
+		$plugin->{'cgi'}->param( analysis => $analysis );
+		my $task = $plugin->_get_authorised_acquisition_job($job_id);
+		my @called;
+		my $html = q();
+		my $success;
+		{
+			no warnings 'redefine';
+			local *MockAsyncDatastore::get_locus_info = sub {
+				return {
+					data_type       => 'DNA',
+					coding_sequence => 1,
+					orf             => 1
+				};
+			};
+			local *BIGSdb::Plugins::LocusExplorer::_print_isolate_overview = sub {
+				push @called, 'overview';
+				return;
+			};
+			local *BIGSdb::Plugins::LocusExplorer::_start_alignment = sub {
+				push @called, 'snp';
+				return;
+			};
+			local *BIGSdb::Plugins::LocusExplorer::_print_isolate_codon_usage = sub {
+				push @called, 'codon';
+				return;
+			};
+			local *BIGSdb::Plugins::LocusExplorer::_start_isolate_translation = sub {
+				push @called, 'translate';
+				return;
+			};
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$success = $plugin->_print_completed_acquisition( $job_id, $task );
+		}
+		ok( $success, "Acquisition handled for $analysis" );
+		is_deeply( \@called, [$analysis], "Only $analysis dispatched" );
+	}
+};
+subtest 'Codon chart colouring respects genetic code' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	foreach my $table ( 11, 4 ) {
+		my $stats =
+		  BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'TGATGG' } ], { translation_table => $table } );
+		my $charts = $plugin->_get_isolate_codon_chart_data($stats);
+		my ($rscu) = grep { $_->{'id'} eq 'locus_codon_rscu_chart' } @$charts;
+		my ($tga)  = grep { $_->{'label'} =~ /\ATGA\s/x } @{ $rscu->{'data'} };
+		ok( $tga, "TGA present under genetic code $table" );
+		is( $tga->{'amino_acid'}, $table == 11 ? '*' : 'W', "Correct amino acid colour identity under code $table" );
+	}
+};
+subtest 'Codon property chart JavaScript generation' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'AAAGCT' } ] );
+	my $charts = $plugin->_get_isolate_codon_chart_data($stats);
+	foreach my $chart (@$charts) {
+		my $javascript = $plugin->_get_overview_chart_javascript($chart);
+		if ( $chart->{'property_colouring'} ) {
+			like( $javascript, qr/\ABIGSdbLocusExplorer\.generatePropertyChart\(/x, 'Property chart wrapper used' );
+		} else {
+			like( $javascript, qr/\Abb\.generate\(/x, 'Standard chart generation retained' );
+		}
+	}
+};
+subtest 'Codon charts render shared colouring controls' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'AAAGCT' } ] );
+	my $charts = $plugin->_get_isolate_codon_chart_data($stats);
+	my $html   = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_overview_charts($charts);
+	}
+	my @selectors = $html =~ /id="le_codon_colouring"/gx;
+	is( scalar @selectors, 1, 'Single shared colouring selector' );
+	like( $html, qr/value="uniform"/x,        'Uniform colour option' );
+	like( $html, qr/value="properties"/x,     'Amino acid property option' );
+	like( $html, qr/le_codon_colour_legend/x, 'Property legend rendered' );
+};
+subtest 'Codon table uses standard query result styling' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'AAAGCT', weight => 10_000 } ] );
+	my $html   = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_isolate_codon_table($stats);
+	}
+	like( $html, qr/<table\ class="resultstable\ tablesorter">/x, 'Standard result table spacing and sorting' );
+	my @rows = $html =~ /<tr><td>/gx;
+	is( scalar @rows, 64, 'All codon rows rendered' );
+	unlike( $html, qr/<tr\ class="td[12]">/x, 'No static row classes interfering with tablesorter' );
+	like( $html, qr/<td>10,000<\/td>/x, 'Large codon count remains formatted' );
 };
 done_testing;

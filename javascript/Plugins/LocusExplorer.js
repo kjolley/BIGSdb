@@ -85,6 +85,18 @@ var BIGSdbLocusExplorer = (function() {
         P: '#a97954'
     };
 
+    const proteinPropertyLegend = [
+        ['A', 'Aliphatic'],
+        ['F', 'Aromatic'],
+        ['K', 'Basic'],
+        ['D', 'Acidic'],
+        ['S', 'Polar'],
+        ['C', 'Cysteine'],
+        ['G', 'Glycine'],
+        ['P', 'Proline'],
+        ['*', 'Stop']
+    ];
+
     const svgNS = 'http://www.w3.org/2000/svg';
 
     function colour(residue, type) {
@@ -1384,17 +1396,7 @@ var BIGSdbLocusExplorer = (function() {
                 ['G', 'G'],
                 ['T', 'T']
             ]
-            : [
-                ['A', 'Aliphatic'],
-                ['F', 'Aromatic'],
-                ['K', 'Basic'],
-                ['D', 'Acidic'],
-                ['S', 'Polar'],
-                ['C', 'Cysteine'],
-                ['G', 'Glycine'],
-                ['P', 'Proline'],
-                ['*', 'Stop']
-            ];
+            : proteinPropertyLegend.slice();
 
         items.push(['-', 'Gap']);
         items.push(['X', 'Ambiguous']);
@@ -3649,7 +3651,72 @@ var BIGSdbLocusExplorer = (function() {
             : format(value * 100, 2) + '%';
     }
 
+    function renderCodonPropertyLegend($legend) {
+        $legend.empty();
 
+        proteinPropertyLegend.forEach(function(item) {
+            const $key = $('<span>', {
+                class: 'variation_legend_item'
+            });
+
+            $('<span>', {
+                class: 'variation_colour_key'
+            }).css(
+                'background-color',
+                colour(item[0], 'peptide')
+            ).appendTo($key);
+
+            $key.append(document.createTextNode(item[1]));
+            $legend.append($key);
+        });
+    }
+
+    function generatePropertyChart(config, residues) {
+        const $panel = $(config.bindto)
+            .closest('.locus_explorer_chart_panel');
+
+        const $selector = $panel.find('.le_codon_colouring');
+        const $legend = $panel.find('.le_codon_colour_legend');
+
+        let chart;
+
+        config.data.color = function(defaultColour, datum) {
+            if ($selector.val() !== 'properties') {
+                return defaultColour;
+            }
+
+            if (!datum || !Number.isInteger(datum.index)) {
+                return defaultColour;
+            }
+
+            const residue = residues[datum.index];
+
+            return residue === undefined
+                ? defaultColour
+                : colour(residue, 'peptide');
+        };
+
+        function updateLegend() {
+            const enabled = $selector.val() === 'properties';
+
+            if (enabled) {
+                renderCodonPropertyLegend($legend);
+            }
+
+            $legend.prop('hidden', !enabled);
+        }
+
+        chart = bb.generate(config);
+
+        $selector.on('change.lePropertyChart', function() {
+            updateLegend();
+            chart.flush();
+        });
+
+        updateLegend();
+
+        return chart;
+    }
 
     function initialise() {
         $('.locus_variation_landscape').each(function() {
@@ -3698,6 +3765,7 @@ var BIGSdbLocusExplorer = (function() {
     }
 
     return {
-        initialise: initialise
+        initialise: initialise,
+        generatePropertyChart: generatePropertyChart
     };
 }());

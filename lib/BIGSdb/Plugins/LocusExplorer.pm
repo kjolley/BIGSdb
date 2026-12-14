@@ -1665,24 +1665,21 @@ sub _print_completed_acquisition {
 		$self->print_bad_status( { message => q(No sequences are available for the selected locus and isolates.) } );
 		return 1;
 	}
-	my $locus_info =
-	  $self->{'datastore'}->get_locus_info( $dataset->{'locus'} );
 	my $context = {
 		locus      => $dataset->{'locus'},
-		locus_info => $locus_info
+		locus_info => $self->{'datastore'}->get_locus_info( $dataset->{'locus'} ),
+		dataset    => $dataset
 	};
 	my $analyses = $self->_get_available_isolate_analyses($context);
 	my $analysis = $self->_get_requested_analysis($analyses);
-	if ( $analysis eq 'overview' ) {
-		$self->_print_isolate_overview($dataset);
-	} elsif ( $analysis eq 'snp' ) {
-		$context->{'dataset'} = $dataset;
-		$self->_start_alignment( $context, $dataset->{'records'} );
-	} elsif ( $analysis eq 'codon' ) {
-		$self->_print_isolate_codon_usage( $dataset, $locus_info );
-	} elsif ( $analysis eq 'translate' ) {
-		$context->{'dataset'} = $dataset;
-		$self->_start_isolate_translation($context);
+	my %dispatch = (
+		overview  => sub { $self->_print_isolate_overview($dataset) },
+		snp       => sub { $self->_start_alignment( $context, $dataset->{'records'} ) },
+		codon     => sub { $self->_print_isolate_codon_usage( $dataset, $context->{'locus_info'} ) },
+		translate => sub { $self->_start_isolate_translation($context) }
+	);
+	if ( $dispatch{$analysis} ) {
+		$dispatch{$analysis}->();
 	} else {
 		$self->print_bad_status( { message => q(This isolate analysis is not yet available.) } );
 	}
@@ -2801,10 +2798,26 @@ sub _get_next_registration_period {
 	return sprintf '%04d-%02d-%02d', $date[5] + 1900, $date[4] + 1, $date[3];
 }
 
+sub _print_codon_colour_controls {
+	my ($self) = @_;
+	say q(<div class="le_codon_colour_controls">);
+	say q(<label for="le_codon_colouring">Chart colouring: </label>);
+	say q(<select id="le_codon_colouring" class="le_codon_colouring">);
+	say q(<option value="uniform">Uniform colour</option>);
+	say q(<option value="properties">Amino acid properties</option>);
+	say q(</select>);
+	say q(<div class="variation_legend le_codon_colour_legend" hidden></div>);
+	say q(</div>);
+	return;
+}
+
 sub _print_overview_charts {
 	my ( $self, $charts ) = @_;
 	return if !@$charts;
 	say q(<div class="box locus_explorer_chart_panel">);
+	if ( grep { $_->{'property_colouring'} } @$charts ) {
+		$self->_print_codon_colour_controls;
+	}
 	say q(<div class="locus_explorer_charts">);
 	foreach my $chart (@$charts) {
 		say q(<section class="locus_explorer_chart">);
@@ -2884,7 +2897,18 @@ sub _get_overview_chart_javascript {
 	if ( $chart->{'type'} eq 'line' ) {
 		$config->{'point'} = { show => JSON::false };
 	}
+	if ( $chart->{'y_label'} =~ /%/x ) {
+		$config->{'tooltip'}->{'format'}->{'value'} = 'PERCENTAGE_FORMATTER';
+	} elsif ( $chart->{'id'} eq 'locus_codon_rscu_chart' ) {
+		$config->{'tooltip'}->{'format'}->{'value'} = 'RSCU_FORMATTER';
+	}
 	my $json = encode_json($config);
+	$json =~ s/"PERCENTAGE_FORMATTER"/function(value) { return value.toFixed(2) + '%'; }/gx;
+	$json =~ s/"RSCU_FORMATTER"/function(value) { return value.toFixed(3); }/gx;
+	if ( $chart->{'property_colouring'} ) {
+		my $residues = encode_json( [ map { $_->{'amino_acid'} } @{ $chart->{'data'} } ] );
+		return "BIGSdbLocusExplorer.generatePropertyChart($json, $residues);";
+	}
 	return "bb.generate($json);";
 }
 
@@ -4127,16 +4151,18 @@ sub _get_isolate_codon_chart_data {
 		next if !defined $row->{'rscu'};
 		push @rscu_data,
 		  {
-			label => "$row->{'codon'} ($row->{'amino_acid'})",
-			value => $row->{'rscu'}
+			label      => "$row->{'codon'} ($row->{'amino_acid'})",
+			value      => $row->{'rscu'},
+			amino_acid => $row->{'amino_acid'}
 		  };
 	}
 	my @amino_acid_data;
 	foreach my $amino_acid ( sort keys %amino_acid_counts ) {
 		push @amino_acid_data,
 		  {
-			label => $amino_acid,
-			value => 100 * $amino_acid_counts{$amino_acid} / $stats->{'valid_codon_count'}
+			label      => $amino_acid,
+			value      => 100 * $amino_acid_counts{$amino_acid} / $stats->{'valid_codon_count'},
+			amino_acid => $amino_acid
 		  };
 	}
 	return [
@@ -4149,20 +4175,22 @@ sub _get_isolate_codon_chart_data {
 			data      => \@gc_data
 		},
 		{
-			id        => 'locus_codon_amino_acid_chart',
-			title     => 'Encoded amino acid composition',
-			'x_label' => 'Amino acid',
-			'y_label' => 'Proportion of codons (%)',
-			type      => 'bar',
-			data      => \@amino_acid_data
+			id                 => 'locus_codon_amino_acid_chart',
+			title              => 'Encoded amino acid composition',
+			'x_label'          => 'Amino acid',
+			'y_label'          => 'Proportion of codons (%)',
+			type               => 'bar',
+			data               => \@amino_acid_data,
+			property_colouring => 1,
 		},
 		{
-			id        => 'locus_codon_rscu_chart',
-			title     => 'Relative synonymous codon usage',
-			'x_label' => 'Codon (amino acid)',
-			'y_label' => 'RSCU',
-			type      => 'bar',
-			data      => \@rscu_data
+			id                 => 'locus_codon_rscu_chart',
+			title              => 'Relative synonymous codon usage',
+			'x_label'          => 'Codon (amino acid)',
+			'y_label'          => 'RSCU',
+			type               => 'bar',
+			data               => \@rscu_data,
+			property_colouring => 1,
 		}
 	];
 }
@@ -4183,7 +4211,7 @@ sub _print_isolate_codon_table {
 	  . q(RSCU is relative synonymous codon usage; a value of 1 )
 	  . q(indicates equal usage within a synonymous group.</p>);
 	say q(<div class="scrollable">);
-	say q(<table class="tablesorter"><thead><tr>)
+	say q(<table class="resultstable tablesorter"><thead><tr>)
 	  . q(<th>Codon</th><th>Amino acid</th>)
 	  . q(<th>Fraction</th><th>Frequency</th>)
 	  . q(<th>RSCU</th><th>Number</th>)

@@ -4385,6 +4385,22 @@ a.variation_allele_id:hover {
 	margin: 0;
 }
 
+.le_codon_colour_controls {
+	margin-bottom: 1em;
+}
+
+.le_codon_colour_controls label {
+	margin-right: 0.5em;
+}
+
+.le_codon_colour_legend {
+	margin-top: 0.75em;
+}
+
+.le_codon_colour_legend[hidden] {
+	display: none;
+}
+
 @media (max-width: 600px) {
 
 	.locus_variation_summary,
