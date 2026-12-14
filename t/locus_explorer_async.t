@@ -2465,11 +2465,7 @@ subtest 'Completed isolate alignment renders interactive Variation' => sub {
 		}
 		ok( $success, "Variation rendered for $weighting" );
 		like( $html, qr/locus_variation_landscape/x, "Interactive landscape rendered for $weighting" );
-		unlike(
-			$html,
-			qr/isolate_variation_entropy/x,
-			'Interim chart no longer rendered'
-		);
+		unlike( $html, qr/isolate_variation_entropy/x, 'Interim chart no longer rendered' );
 		my ($json) = $html =~ m{<script\ type="application/json"\ class="variation_data">(.*?)</script>}sx;
 		my $data = decode_json($json);
 		is( $data->{'weighting'}, $weighting, 'Correct weighting transmitted' );
@@ -2479,5 +2475,239 @@ subtest 'Completed isolate alignment renders interactive Variation' => sub {
 			'Correct weighted site statistics transmitted'
 		);
 	}
+};
+subtest 'Distinct protein weighting restricted to Translation' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'cgi'}->param( weighting => 'distinct_proteins' );
+	is( $plugin->_get_isolate_weighting, 'occurrences', 'Protein weighting not available for nucleotide analysis' );
+	is( $plugin->_get_isolate_weighting( { translation => 1 } ),
+		'distinct_proteins', 'Protein weighting available for Translation' );
+	$plugin->{'cgi'}->param( weighting => 'distinct_sequences' );
+	is( $plugin->_get_isolate_weighting( { translation => 1 } ),
+		'distinct_sequences', 'Distinct nucleotide sequence weighting available' );
+};
+
+sub make_weighted_protein_groups {
+	return [
+		{
+			id         => 'protein_1',
+			sequence   => 'MKA',
+			weight     => 9,
+			allele_ids => [qw(sequence_1 sequence_2)]
+		},
+		{
+			id         => 'protein_2',
+			sequence   => 'MKGAA',
+			weight     => 1,
+			allele_ids => ['sequence_3']
+		},
+		{
+			id         => 'protein_3',
+			sequence   => q(),
+			weight     => 2,
+			allele_ids => ['sequence_4']
+		}
+	];
+}
+subtest 'Three protein weighting modes' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $groups   = make_weighted_protein_groups();
+	my %expected = (
+		occurrences        => [ 9, 1 ],
+		distinct_sequences => [ 2, 1 ],
+		distinct_proteins  => [ 1, 1 ]
+	);
+	foreach my $weighting ( sort keys %expected ) {
+		my $records = $plugin->_get_weighted_protein_records( $groups, $weighting );
+		is_deeply( [ map { $_->{'weight'} } @$records ], $expected{$weighting}, "Correct weights for $weighting" );
+		is( scalar @$records, 2, 'Empty protein excluded' );
+	}
+	is_deeply( [ map { $_->{'weight'} } @$groups ], [ 9, 1, 2 ], 'Original protein groups unchanged' );
+};
+subtest 'Weighted protein length statistics' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $groups   = make_weighted_protein_groups();
+	my %expected = (
+		occurrences        => [ 10, 3.2 ],
+		distinct_sequences => [ 3,  11 / 3 ],
+		distinct_proteins  => [ 2,  4 ]
+	);
+	foreach my $weighting ( sort keys %expected ) {
+		my $records = $plugin->_get_weighted_protein_records( $groups, $weighting );
+		my $stats   = BIGSdb::SequenceAnalysis::get_sequence_stats( $records, { data_type => 'peptide' } );
+		is( $stats->{'sequence_count'}, $expected{$weighting}->[0], "Weighted protein count for $weighting" );
+		cmp_ok( abs( $stats->{'mean_length'} - $expected{$weighting}->[1] ),
+			'<', 1e-10, "Weighted mean protein length for $weighting" );
+	}
+};
+subtest 'Isolate translation selects correct statistics resource' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $job_id  = 'BIGSdb_12345';
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'data'}->{$job_id} = {
+		summary        => {},
+		protein_groups => make_weighted_protein_groups(),
+		metadata       => {
+			operation    => 'translate',
+			dataset_type => 'isolate_sequences'
+		},
+		site_stats          => [ { sequence_count => 10 } ],
+		sequence_site_stats => [ { sequence_count => 3 } ],
+		unique_site_stats   => [ { sequence_count => 2 } ]
+	};
+	my %expected = (
+		occurrences        => 10,
+		distinct_sequences => 3,
+		distinct_proteins  => 2
+	);
+	foreach my $weighting ( sort keys %expected ) {
+		my $resources = $plugin->_get_isolate_translation_resources( $job_id, $weighting );
+		ok( $resources, "Resources loaded for $weighting" );
+		is( $resources->{'sites'}->[0]->{'sequence_count'},
+			$expected{$weighting}, "Correct site statistics for $weighting" );
+	}
+};
+subtest 'Empty protein variation resource is valid' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $job_id = 'BIGSdb_12345';
+	$plugin->{'jobManager'}->{'data'}->{$job_id} = {
+		summary        => {},
+		protein_groups => [],
+		metadata       => {
+			operation    => 'translate',
+			dataset_type => 'isolate_sequences'
+		},
+		site_stats => []
+	};
+	my $resources = $plugin->_get_isolate_translation_resources( $job_id, 'occurrences' );
+	ok( $resources, 'Empty translation results accepted' );
+	is_deeply( $resources->{'sites'}, [], 'Empty statistics retained' );
+};
+subtest 'Missing selected translation statistics rejected' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $job_id = 'BIGSdb_12345';
+	$plugin->{'jobManager'}->{'data'}->{$job_id} = {
+		summary        => {},
+		protein_groups => [],
+		metadata       => {
+			operation    => 'translate',
+			dataset_type => 'isolate_sequences'
+		},
+		site_stats => []
+	};
+	ok( !$plugin->_get_isolate_translation_resources( $job_id, 'distinct_proteins' ),
+		'Missing distinct protein statistics rejected' );
+};
+subtest 'Isolate translation avoids alignment and membership decoding' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $job_id = 'BIGSdb_12345';
+	$plugin->{'jobManager'}->{'data'}->{$job_id} = {
+		summary        => {},
+		protein_groups => make_weighted_protein_groups(),
+		metadata       => {
+			operation    => 'translate',
+			dataset_type => 'isolate_sequences'
+		},
+		unique_site_stats => []
+	};
+	{
+		no warnings 'redefine';
+		local *MockAsyncJobManager::get_job_data = sub {
+			my ( $self, $id, $key ) = @_;
+			die "Unexpected resource decoding: $key"
+			  if $key eq 'alignment'
+			  || $key eq 'membership'
+			  || $key eq 'translation_stats'
+			  || $key eq 'site_stats'
+			  || $key eq 'sequence_site_stats';
+			return $self->{'data'}->{$id}->{$key};
+		};
+		ok( $plugin->_get_isolate_translation_resources( $job_id, 'distinct_proteins' ),
+			'Only required translation resources decoded' );
+	}
+};
+subtest 'Distinct protein isolate landscape contract' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $sites  = get_site_stats(
+		[
+			{ id => 'protein_1', sequence => 'MKA', weight => 1 }, { id => 'protein_2', sequence => 'MKG', weight => 1 }
+		],
+		{ data_type => 'peptide' }
+	);
+	my $data = $plugin->_get_variation_landscape_data(
+		'test_locus',
+		$sites,
+		{
+			data_type       => 'peptide',
+			isolate_dataset => 1,
+			translation     => 1,
+			operation       => 'translate',
+			weighting       => 'distinct_proteins'
+		}
+	);
+	is( $data->{'operation'},                      'translate',         'Translation operation retained' );
+	is( $data->{'weighting'},                      'distinct_proteins', 'Protein weighting retained' );
+	is( $data->{'data_type'},                      'peptide',           'Protein data type retained' );
+	is( $data->{'sites'}->[0]->{'sequence_count'}, 2,                   'Two distinct proteins' );
+	ok( !$data->{'inspection_enabled'}, 'Membership inspection disabled' );
+	ok( !exists $data->{'resource'},    'No inspection resource exposed' );
+};
+subtest 'Isolate translation uses configured genetic code and locus ORF' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $dataset = make_isolate_dataset();
+	$dataset->{'job_id'} = 'BIGSdb_12345';
+	$plugin->{'system'}->{'codon_table'} = 4;
+	my $context = {
+		locus      => 'test_locus',
+		locus_info => {
+			data_type => 'DNA',
+			orf       => 2
+		},
+		dataset => $dataset
+	};
+	my $submitted;
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::LocusExplorer::_start_alignment = sub {
+			my ( $self, $submitted_context, $records, $options ) = @_;
+			$submitted = {
+				context => $submitted_context,
+				records => $records,
+				options => $options
+			};
+			return;
+		};
+		$plugin->_start_isolate_translation($context);
+	}
+	ok( $submitted, 'Translation submitted' );
+	is( $submitted->{'options'}->{'operation'},         'translate', 'Translation operation' );
+	is( $submitted->{'options'}->{'orf'},               2,           'Locus ORF retained' );
+	is( $submitted->{'options'}->{'translation_table'}, 4,           'Configured genetic code retained' );
+	is_deeply( $submitted->{'records'},
+		$dataset->{'records'}, 'Original occurrence-weighted nucleotide records submitted' );
+};
+subtest 'Isolate translation fingerprint independent of weighting' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $dataset = make_isolate_dataset();
+	$dataset->{'job_id'} = 'BIGSdb_12345';
+	my $context = {
+		locus      => 'test_locus',
+		locus_info => { data_type => 'DNA' },
+		dataset    => $dataset
+	};
+	my $options = {
+		operation         => 'translate',
+		orf               => 1,
+		translation_table => 11
+	};
+	my $first = $plugin->_get_alignment_digest( $context, $dataset->{'records'}, $options );
+	foreach my $weighting (qw(occurrences distinct_sequences distinct_proteins)) {
+		$plugin->{'cgi'}->param( weighting => $weighting );
+		is( $plugin->_get_alignment_digest( $context, $dataset->{'records'}, $options ),
+			$first, "Translation fingerprint unchanged for $weighting" );
+	}
+	$options->{'translation_table'} = 4;
+	isnt( $plugin->_get_alignment_digest( $context, $dataset->{'records'}, $options ),
+		$first, 'Genetic code changes translation fingerprint' );
 };
 done_testing;

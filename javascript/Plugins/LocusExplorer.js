@@ -469,9 +469,17 @@ var BIGSdbLocusExplorer = (function() {
 
     Landscape.prototype.getWeightingLabel = function() {
         if (this.data.dbtype === 'isolates') {
-            return this.data.weighting === 'distinct_sequences'
-                ? 'Distinct sequences'
-                : 'Allele occurrences';
+            if (this.data.weighting === 'distinct_proteins') {
+                return 'Distinct proteins';
+            }
+
+            if (this.data.weighting === 'distinct_sequences') {
+                return this.data.operation === 'translate'
+                    ? 'Distinct nucleotide sequences'
+                    : 'Distinct sequences';
+            }
+
+            return 'Allele occurrences';
         }
 
         return this.weighting === 'proteins'
@@ -481,9 +489,15 @@ var BIGSdbLocusExplorer = (function() {
 
     Landscape.prototype.getWeightingIdentifier = function() {
         if (this.data.dbtype === 'isolates') {
-            return this.data.weighting === 'distinct_sequences'
-                ? 'distinct_sequences'
-                : 'occurrences';
+            if (this.data.weighting === 'distinct_proteins') {
+                return 'distinct_proteins';
+            }
+
+            if (this.data.weighting === 'distinct_sequences') {
+                return 'distinct_sequences';
+            }
+
+            return 'occurrences';
         }
 
         return this.weighting === 'proteins'

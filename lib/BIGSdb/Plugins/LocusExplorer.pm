@@ -977,6 +977,39 @@ sub _print_overview_summary {
 	return;
 }
 
+sub _print_isolate_protein_characteristics {
+	my ( $self, $locus, $groups, $weighting ) = @_;
+	my $records = $self->_get_weighted_protein_records( $groups, $weighting );
+	return if !@$records;
+	my $stats  = get_sequence_stats( $records, { data_type => 'peptide' } );
+	my $label  = $self->_get_isolate_weighting_label( $weighting, { translation => 1 } );
+	my $mean   = BIGSdb::Utils::decimal_place( $stats->{'mean_length'}, 2 );
+	my $median = $stats->{'median_length'};
+	say q(<div class="box" id="isolate_protein_characteristics">);
+	say q(<h3>Protein characteristics</h3>);
+	say qq(<p class="comment">Weighting: $label.</p>);
+	$self->_print_metrics(
+		[
+			[ "$label analysed",        $stats->{'sequence_count'} ],
+			[ 'Minimum protein length', "$stats->{'min_length'} aa" ],
+			[ 'Maximum protein length', "$stats->{'max_length'} aa" ],
+			[ 'Mean protein length',    "$mean aa" ],
+			[ 'Median protein length',  "$median aa" ]
+		]
+	);
+	say q(</div>);
+	my $context = {
+		locus       => $locus,
+		locus_info  => { data_type => 'peptide' },
+		dataset     => 1,
+		weighting   => $weighting,
+		translation => 1
+	};
+	my $charts = $self->_get_overview_chart_data( $context, $records, $stats );
+	$self->_print_overview_charts($charts);
+	return;
+}
+
 sub _format_metric_value {
 	my ( $self, $value ) = @_;
 	return '-' if !defined $value;
@@ -1009,9 +1042,7 @@ sub _get_overview_chart_data {
 	my $count_label = 'Alleles';
 	if ( $context->{'dataset'} ) {
 		$count_label =
-		  $context->{'weighting'} eq 'distinct_sequences'
-		  ? 'Distinct sequences'
-		  : 'Allele occurrences';
+		  $self->_get_isolate_weighting_label( $context->{'weighting'}, { translation => $context->{'translation'} } );
 	}
 	if ( $stats->{'min_length'} != $stats->{'max_length'} ) {
 		my $unit =
@@ -1573,8 +1604,11 @@ sub _get_isolate_alignment_sites {
 
 sub _print_completed_isolate_alignment {
 	my ( $self, $job_id, $task ) = @_;
-	my $params = $task->{'params'};
-	return if ( $params->{'operation'} // 'align' ) ne 'align';
+	my $params    = $task->{'params'};
+	my $operation = $params->{'operation'} // 'align';
+	return $self->_print_completed_isolate_translation( $job_id, $task )
+	  if $operation eq 'translate';
+	return if $operation ne 'align';
 	my $weighting = $self->_get_isolate_weighting;
 	my $sites     = $self->_get_isolate_alignment_sites( $job_id, $weighting );
 	return if !$sites;
@@ -1642,13 +1676,13 @@ sub _print_completed_acquisition {
 	} elsif ( $analysis eq 'snp' ) {
 		$context->{'dataset'} = $dataset;
 		$self->_start_alignment( $context, $dataset->{'records'} );
+	} elsif ( $analysis eq 'translate' ) {
+		$context->{'dataset'} = $dataset;
+		$self->_start_isolate_translation($context);
 	} else {
-		$self->print_bad_status(
-			{
-				message => q(This isolate analysis is not yet available.)
-			}
-		);
+		$self->print_bad_status( { message => q(This isolate analysis is not yet available.) } );
 	}
+	return 1;
 	return 1;
 }
 
@@ -1795,9 +1829,14 @@ sub _print_variation_summary {
 	$self->_print_metrics( \@items );
 	if ( $options->{'isolate_dataset'} ) {
 		my $description =
-		  $options->{'weighting'} eq 'distinct_sequences'
-		  ? 'Each distinct sequence contributes equally.'
-		  : 'Statistics are weighted by allele designation occurrences.';
+		  $options->{'weighting'} eq 'distinct_proteins'
+		  ? 'Each distinct protein contributes equally.'
+		  : $options->{'weighting'} eq 'distinct_sequences' ? (
+			$options->{'translation'}
+			? 'Each distinct nucleotide sequence contributes equally.'
+			: 'Each distinct sequence contributes equally.'
+		  )
+		  : 'Residue frequencies are weighted by allele designation occurrences.';
 		say qq(<p class="comment">$description );
 	} else {
 		say q(<p class="comment">Statistics describe the selected allele definitions, not isolate frequencies. );
@@ -1832,6 +1871,7 @@ sub _get_variation_landscape_data {
 	if ( $options->{'isolate_dataset'} ) {
 		$data->{'weighting'}          = $options->{'weighting'} // 'occurrences';
 		$data->{'inspection_enabled'} = JSON::false;
+		$data->{'operation'}          = $options->{'translation'} ? 'translate' : 'align';
 		delete $data->{'resource'};
 	}
 	if ( defined $options->{'unique_sites'} ) {
@@ -2470,6 +2510,42 @@ sub _print_completed_translation {
 	return 1;
 }
 
+sub _print_completed_isolate_translation {
+	my ( $self, $job_id, $task ) = @_;
+	my $weighting = $self->_get_isolate_weighting( { translation => 1 } );
+	my $resources = $self->_get_isolate_translation_resources( $job_id, $weighting );
+	return if !$resources;
+	my $locus = $task->{'params'}->{'locus'};
+	$self->_print_isolate_translation_summary( $locus, $resources );
+	if ( !@{ $resources->{'sites'} } ) {
+		$self->print_bad_status( { message => q(No non-empty protein sequences are available for analysis.) } );
+		return 1;
+	}
+	$self->_print_isolate_protein_characteristics( $locus, $resources->{'protein_groups'}, $weighting );
+	my $summary = get_alignment_summary( $resources->{'sites'}, { data_type => 'peptide' } );
+	$self->_print_variation_summary(
+		$locus, $summary,
+		{
+			isolate_dataset => 1,
+			translation     => 1,
+			weighting       => $weighting
+		}
+	);
+	$self->_print_variation_landscape(
+		$locus,
+		$resources->{'sites'},
+		{
+			data_type       => 'peptide',
+			isolate_dataset => 1,
+			translation     => 1,
+			operation       => 'translate',
+			weighting       => $weighting
+		}
+	);
+	$self->_print_isolate_variation_downloads( $resources->{'sites'}, $weighting );
+	return 1;
+}
+
 sub _print_protein_groups {
 	my ( $self, $resources, $locus ) = @_;
 	my $groups = $resources->{'protein_groups'};
@@ -2855,9 +2931,9 @@ sub _print_isolate_variation_downloads {
 	return if !@$sites;
 	my $prefix = BIGSdb::Utils::get_random();
 	my $label =
-	  $weighting eq 'distinct_sequences'
-	  ? 'distinct sequences'
-	  : 'allele occurrences';
+		$weighting eq 'distinct_proteins'  ? 'distinct proteins'
+	  : $weighting eq 'distinct_sequences' ? 'distinct sequences'
+	  :                                      'allele occurrences';
 	my $text_files = [
 		{
 			filename => "${prefix}_positions.txt",
@@ -3053,7 +3129,7 @@ sub _print_interface {
 	}
 	$self->_print_selection_fields($context);
 	$self->_print_custom_selection($selection);
-	$self->_print_isolate_weighting
+	$self->_print_isolate_weighting($context)
 	  if $self->_is_isolate_database;
 	$self->_print_selection_actions($context);
 	$self->_print_analysis_navigation($context);
@@ -3063,28 +3139,36 @@ sub _print_interface {
 }
 
 sub _get_isolate_weighting {
-	my ($self) = @_;
+	my ( $self, $options ) = @_;
+	$options //= {};
 	my $weighting = $self->{'cgi'}->param('weighting') // 'occurrences';
-	return $weighting eq 'distinct_sequences'
-	  ? 'distinct_sequences'
-	  : 'occurrences';
+	return 'distinct_sequences' if $weighting eq 'distinct_sequences';
+	return 'distinct_proteins'
+	  if $options->{'translation'} && $weighting eq 'distinct_proteins';
+	return 'occurrences';
 }
 
 sub _print_isolate_weighting {
-	my ($self) = @_;
-	my $q = $self->{'cgi'};
+	my ( $self, $context ) = @_;
+	my $q           = $self->{'cgi'};
+	my $translation = $context->{'analysis'} eq 'translate';
+	my @values      = qw(occurrences distinct_sequences);
+	push @values, 'distinct_proteins' if $translation;
 	say q(<div class="le_form_grid le_weighting_options">);
 	say q(<div class="le_form_field">);
 	say q(<label for="weighting">Weighting</label>);
 	say $q->popup_menu(
 		-name   => 'weighting',
 		-id     => 'weighting',
-		-values => [qw(occurrences distinct_sequences)],
+		-values => \@values,
 		-labels => {
 			occurrences        => 'Allele occurrences',
-			distinct_sequences => 'Distinct sequences'
+			distinct_sequences => $translation
+			? 'Distinct nucleotide sequences'
+			: 'Distinct sequences',
+			distinct_proteins => 'Distinct proteins'
 		},
-		-default  => $self->_get_isolate_weighting,
+		-default  => $self->_get_isolate_weighting( { translation => $translation } ),
 		-override => 1
 	);
 	say q(</div></div>);
@@ -3369,6 +3453,28 @@ sub _get_translation_resources {
 	return \%resources;
 }
 
+sub _get_isolate_translation_resources {
+	my ( $self, $job_id, $weighting ) = @_;
+	my $manager = $self->{'jobManager'};
+	my $site_key =
+		$weighting eq 'distinct_proteins'  ? 'unique_site_stats'
+	  : $weighting eq 'distinct_sequences' ? 'sequence_site_stats'
+	  :                                      'site_stats';
+	my %resources;
+	foreach my $key (qw(summary metadata protein_groups)) {
+		$resources{$key} = $manager->get_job_data( $job_id, $key );
+		return if !defined $resources{$key};
+	}
+	$resources{'sites'} = $manager->get_job_data( $job_id, $site_key );
+	return if ref $resources{'summary'} ne 'HASH';
+	return if ref $resources{'metadata'} ne 'HASH';
+	return if ref $resources{'protein_groups'} ne 'ARRAY';
+	return if ref $resources{'sites'} ne 'ARRAY';
+	return if ( $resources{'metadata'}->{'operation'}    // q() ) ne 'translate';
+	return if ( $resources{'metadata'}->{'dataset_type'} // q() ) ne 'isolate_sequences';
+	return \%resources;
+}
+
 sub _get_translated_allele_records {
 	my ( $self, $groups ) = @_;
 	my @records;
@@ -3382,6 +3488,78 @@ sub _get_translated_allele_records {
 		}
 	}
 	return \@records;
+}
+
+sub _get_weighted_protein_records {
+	my ( $self, $groups, $weighting ) = @_;
+	my @records;
+	foreach my $group (@$groups) {
+		next if !length $group->{'sequence'};
+		my $weight = $group->{'weight'} // 1;
+		if ( $weighting eq 'distinct_sequences' ) {
+			$weight = scalar @{ $group->{'allele_ids'} };
+		} elsif ( $weighting eq 'distinct_proteins' ) {
+			$weight = 1;
+		}
+		push @records, { %$group, weight => $weight };
+	}
+	return \@records;
+}
+
+sub _get_isolate_weighting_label {
+	my ( $self, $weighting, $options ) = @_;
+	$options //= {};
+	return 'Distinct proteins' if $weighting eq 'distinct_proteins';
+	if ( $weighting eq 'distinct_sequences' ) {
+		return $options->{'translation'}
+		  ? 'Distinct nucleotide sequences'
+		  : 'Distinct sequences';
+	}
+	return 'Allele occurrences';
+}
+
+sub _get_isolate_translation_metrics {
+	my ( $self, $summary ) = @_;
+	my $protein_count = $summary->{'aligned_protein_count'};
+	my $mean =
+	  $protein_count
+	  ? BIGSdb::Utils::decimal_place( $summary->{'translated_occurrence_count'} / $protein_count, 2 )
+	  : '-';
+	return [
+		[ 'Allele occurrences',                $summary->{'sequence_occurrence_count'} ],
+		[ 'Distinct nucleotide sequences',     $summary->{'distinct_sequence_count'} ],
+		[ 'Distinct non-empty proteins',       $protein_count ],
+		[ 'Non-empty translation occurrences', $summary->{'translated_occurrence_count'} ],
+		[ 'Empty translation occurrences',     $summary->{'empty_occurrence_count'} ],
+		[ 'Mean occurrences per protein',      $mean ]
+	];
+}
+
+sub _get_isolate_translation_quality_metrics {
+	my ( $self, $summary ) = @_;
+	return [
+		[ 'Occurrences with internal stops',     $summary->{'alleles_with_internal_stops'} ],
+		[ 'Occurrences with terminal stops',     $summary->{'alleles_with_terminal_stop'} ],
+		[ 'Occurrences with ambiguous residues', $summary->{'alleles_with_ambiguity'} ],
+		[ 'Occurrences with incomplete codons',  $summary->{'alleles_with_incomplete_codon'} ]
+	];
+}
+
+sub _print_isolate_translation_summary {
+	my ( $self, $locus, $resources ) = @_;
+	my $summary  = $resources->{'summary'};
+	my $metadata = $resources->{'metadata'};
+	my $cleaned  = $self->clean_locus($locus);
+	say q(<div class="box" id="translation_summary">);
+	say qq(<h3>$cleaned</h3>);
+	say qq(<p>ORF: $metadata->{'orf'}; ) . qq(genetic code: $metadata->{'translation_table'}.</p>);
+	$self->_print_metrics( $self->_get_isolate_translation_metrics($summary) );
+	say q(<h3>Translation quality</h3>);
+	$self->_print_metrics( $self->_get_isolate_translation_quality_metrics($summary) );
+	say q(<p class="comment">Translation quality counts represent allele designation )
+	  . q(occurrences. Categories may overlap.</p>);
+	say q(</div>);
+	return;
 }
 
 sub _get_protein_membership_rows {
@@ -3872,6 +4050,32 @@ sub _translate {
 	}
 	if ( !$self->{'config'}->{'jobs_db'} ) {
 		$self->print_bad_status( { message => q(The offline sequence analysis service is not available.) } );
+		return;
+	}
+	$self->_start_alignment(
+		$context, $records,
+		{
+			operation         => 'translate',
+			orf               => $context->{'locus_info'}->{'orf'}  // 1,
+			translation_table => $self->{'system'}->{'codon_table'} // 11
+		}
+	);
+	return;
+}
+
+sub _start_isolate_translation {
+	my ( $self, $context ) = @_;
+	my $records = $context->{'dataset'}->{'records'};
+	return if !@$records;
+	my $max_sequences = $self->{'config'}->{'sequence_alignment_max_sequences'} // MAX_SEQUENCES;
+	if ( @$records > $max_sequences ) {
+		my $formatted = BIGSdb::Utils::commify($max_sequences);
+		$self->print_bad_status(
+			{
+				message => qq(This analysis is limited to $formatted distinct nucleotide sequences. )
+				  . q(Please select fewer isolates.)
+			}
+		);
 		return;
 	}
 	$self->_start_alignment(
