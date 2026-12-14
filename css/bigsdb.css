@@ -4051,8 +4051,26 @@ button.le_button.small_submit:disabled:hover {
 	width: 100%;
 }
 
+.locus_explorer_chart .bb-axis .tick text {
+	font-size: 13px;
+}
+
+.locus_explorer_chart .bb-axis-x-label,
+.locus_explorer_chart .bb-axis-y-label {
+	font-size: 14px;
+	font-weight: 500;
+}
+
+.locus_explorer_chart .bb-tooltip {
+	font-size: 13px;
+}
+
 .locus_explorer_chart .comment {
 	font-size: 0.85em;
+}
+
+.locus_explorer_chart_wide {
+	grid-column: 1 / -1;
 }
 
 /* Locus Explorer variation landscape */

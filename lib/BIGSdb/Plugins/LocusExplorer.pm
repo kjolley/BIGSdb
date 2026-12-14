@@ -1053,33 +1053,33 @@ sub _get_overview_chart_data {
 		  : 'aa';
 		push @charts,
 		  {
-			id      => 'locus_length_chart',
-			title   => 'Sequence length distribution',
+			id        => 'locus_length_chart',
+			title     => 'Sequence length distribution',
 			'x_label' => "Sequence length ($unit)",
 			'y_label' => $count_label,
-			type    => 'bar',
-			data    => get_length_histogram( $stats->{'length_counts'} )
+			type      => 'bar',
+			data      => get_length_histogram( $stats->{'length_counts'} )
 		  };
 	}
 	if ( $stats->{'gc_sequence_count'} ) {
 		push @charts,
 		  {
-			id      => 'locus_gc_chart',
-			title   => 'GC content distribution',
+			id        => 'locus_gc_chart',
+			title     => 'GC content distribution',
 			'x_label' => 'GC content (%)',
 			'y_label' => $count_label,
-			type    => 'bar',
-			data    => $self->_get_gc_histogram($stats)
+			type      => 'bar',
+			data      => $self->_get_gc_histogram($stats)
 		  };
 	}
 	if ( $stats->{'valid_count'} ) {
 		my $chart = {
-			id      => 'locus_composition_chart',
-			title   => 'Residue composition',
+			id        => 'locus_composition_chart',
+			title     => 'Residue composition',
 			'x_label' => 'Residue',
 			'y_label' => 'Proportion (%)',
-			type    => 'bar',
-			data    => $self->_get_composition_data( $context, $stats )
+			type      => 'bar',
+			data      => $self->_get_composition_data( $context, $stats )
 		};
 		$chart->{'property_colouring'} = 1
 		  if $context->{'locus_info'}->{'data_type'} eq 'peptide';
@@ -2718,7 +2718,6 @@ sub _get_composition_data {
 	  ? qw(A C G T)
 	  : qw(A C D E F G H I K L M N P Q R S T V W Y);
 	return [] if !$stats->{'valid_count'};
-
 	my @data;
 	foreach my $residue (@residues) {
 		my $count = $stats->{'counts'}->{$residue} // 0;
@@ -2803,7 +2802,7 @@ sub _get_next_registration_period {
 	return sprintf '%04d-%02d-%02d', $date[5] + 1900, $date[4] + 1, $date[3];
 }
 
-sub _print_property_colour_controls { 
+sub _print_property_colour_controls {
 	my ($self) = @_;
 	say q(<div class="le_codon_colour_controls">);
 	say q(<label for="le_codon_colouring">Chart colouring: </label>);
@@ -2825,7 +2824,10 @@ sub _print_overview_charts {
 	}
 	say q(<div class="locus_explorer_charts">);
 	foreach my $chart (@$charts) {
-		say q(<section class="locus_explorer_chart">);
+		my $class = 'locus_explorer_chart';
+		$class .= ' locus_explorer_chart_wide'
+		  if $chart->{'id'} eq 'locus_codon_rscu_chart';
+		say qq(<section class="$class">);
 		say qq(<h3>$chart->{'title'}</h3>);
 		say qq(<div id="$chart->{'id'}"></div>);
 		if ( $chart->{'id'} eq 'locus_registration_chart' ) {
@@ -2875,7 +2877,7 @@ sub _get_overview_chart_javascript {
 					rotate    => -45,
 					culling   => JSON::true
 				},
-				height => 80
+				height => 95
 			},
 			y => {
 				min   => 0,
@@ -2890,7 +2892,7 @@ sub _get_overview_chart_javascript {
 			show => JSON::false
 		},
 		size => {
-			height => 300
+			height => 340
 		},
 		padding => {
 			right => 25
