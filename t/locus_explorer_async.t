@@ -2710,4 +2710,143 @@ subtest 'Isolate translation fingerprint independent of weighting' => sub {
 	isnt( $plugin->_get_alignment_digest( $context, $dataset->{'records'}, $options ),
 		$first, 'Genetic code changes translation fingerprint' );
 };
+subtest 'Isolate Codon usage availability' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'config'}->{'jobs_db'} = 'test_jobs';
+	delete $plugin->{'config'}->{'emboss_path'};
+	my @cases = ( [ 'DNA', 1, 1 ], [ 'DNA', 0, 0 ], [ 'peptide', 1, 0 ] );
+	foreach my $case (@cases) {
+		my ( $data_type, $coding, $expected ) = @$case;
+		my $analyses = $plugin->_get_available_isolate_analyses(
+			{
+				locus_info => {
+					data_type       => $data_type,
+					coding_sequence => $coding
+				}
+			}
+		);
+		my $available =
+		  grep { $_ eq 'codon' } @$analyses;
+		is( $available, $expected, "Codon usage availability for $data_type, coding=$coding" );
+	}
+};
+subtest 'Isolate Codon usage summary formatting' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'GCAGCA', weight => 100_000 } ] );
+	my $html   = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_isolate_codon_summary( 'test_locus', $stats, 'occurrences' );
+	}
+	like( $html, qr/isolate_codon_summary/x, 'Summary rendered' );
+	like( $html, qr/100,000/x,               'Occurrence count formatted' );
+	like( $html, qr/200,000/x,               'Codon count formatted' );
+	like( $html, qr/Allele\ occurrences/x,   'Weighting identified' );
+	like( $html, qr/genetic\ code:\ 11/x,    'Default genetic code displayed' );
+};
+subtest 'Weighted isolate Codon usage chart data' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage(
+		[ { sequence => 'GCA', weight => 3 }, { sequence => 'AAT', weight => 1 } ] );
+	my $charts = $plugin->_get_isolate_codon_chart_data($stats);
+	my %charts = map { $_->{'id'} => $_ } @$charts;
+	is( scalar @$charts, 3, 'Three codon usage charts' );
+	is_deeply(
+		$charts{'locus_codon_gc_chart'}->{'data'},
+		[ { label => 'GC1', value => 75 }, { label => 'GC2', value => 75 }, { label => 'GC3', value => 0 } ],
+		'Weighted positional GC chart'
+	);
+	my %composition = map { $_->{'label'} => $_->{'value'} } @{ $charts{'locus_codon_amino_acid_chart'}->{'data'} };
+	is( $composition{'A'}, 75, 'Weighted alanine composition' );
+	is( $composition{'N'}, 25, 'Weighted asparagine composition' );
+	my %rscu = map { $_->{'label'} => $_->{'value'} } @{ $charts{'locus_codon_rscu_chart'}->{'data'} };
+	is( $rscu{'GCA (A)'}, 4, 'Alanine RSCU retained' );
+	is( $rscu{'GCC (A)'}, 0, 'Unused synonymous codon retained' );
+	ok( !exists $rscu{'TTT (F)'}, 'Absent amino acid excluded' );
+};
+subtest 'Codon usage downloads preserve numerical values' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'AAAGCT', weight => 10_000 } ] );
+	my $rows   = $plugin->_get_isolate_codon_rows($stats);
+	is( scalar @$rows, 65, 'Header and all 64 codons' );
+	my ($aaa) = grep { $_->[0] eq 'AAA' } @$rows;
+	is( $aaa->[5], 10_000, 'Count remains numerical' );
+	is( $aaa->[2], 1,      'Synonymous fraction retained' );
+	is( $aaa->[3], 500,    'Frequency retained' );
+	is( $aaa->[4], 2,      'RSCU retained' );
+	my $summary = $plugin->_get_isolate_codon_summary_rows( $stats, 'occurrences' );
+	my %summary = map { $_->[0] => $_->[1] } @$summary;
+	is( $summary{'Weighting'},         'occurrences', 'Weighting exported' );
+	is( $summary{'valid_codon_count'}, 20_000,        'Unformatted count exported' );
+	is( $summary{'translation_table'}, 11,            'Genetic code exported' );
+};
+subtest 'Completed acquisition dispatches Codon usage' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	$plugin->{'config'}->{'jobs_db'} = 'test_jobs';
+	$plugin->{'cgi'}->param( analysis => 'codon' );
+	my $task = $plugin->_get_authorised_acquisition_job($job_id);
+	my $called;
+	my $html = q();
+	{
+		no warnings 'redefine';
+		local *MockAsyncDatastore::get_locus_info = sub {
+			return {
+				data_type       => 'DNA',
+				coding_sequence => 1,
+				orf             => 2
+			};
+		};
+		local *BIGSdb::Plugins::LocusExplorer::_print_isolate_codon_usage = sub {
+			my ( $self, $dataset, $locus_info ) = @_;
+			$called = {
+				dataset    => $dataset,
+				locus_info => $locus_info
+			};
+			return;
+		};
+		local *BIGSdb::Plugins::LocusExplorer::_start_alignment = sub {
+			die 'Codon usage must not submit an alignment';
+		};
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_completed_acquisition( $job_id, $task );
+	}
+	ok( $called, 'Codon usage dispatched' );
+	is( $called->{'dataset'}->{'job_id'}, $job_id, 'Acquired dataset reused' );
+	is( $called->{'locus_info'}->{'orf'}, 2,       'Locus reading frame retained' );
+	ok( !exists $called->{'dataset'}->{'membership'}, 'Membership not decoded' );
+};
+subtest 'Isolate Codon usage reuses acquisition across weighting modes' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'reusable_jobs'} = [$job_id];
+	$plugin->{'config'}->{'jobs_db'} = 'test_jobs';
+	$plugin->{'cgi'}->param( analysis => 'codon' );
+	foreach my $weighting (qw(occurrences distinct_sequences)) {
+		$plugin->{'cgi'}->param( weighting => $weighting );
+		my $html = q();
+		{
+			no warnings 'redefine';
+			local *MockAsyncDatastore::get_locus_info = sub {
+				return {
+					data_type       => 'DNA',
+					coding_sequence => 1,
+					orf             => 1
+				};
+			};
+			local *BIGSdb::Plugins::LocusExplorer::_print_isolate_codon_downloads = sub {
+				return;
+			};
+			local *BIGSdb::Plugins::LocusExplorer::_start_alignment = sub {
+				die 'Unexpected alignment submission';
+			};
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_start_acquisition( make_acquisition_context() );
+		}
+		like( $html, qr/isolate_codon_summary/x, "Codon usage rendered for $weighting" );
+		is( $manager->{'add_job_calls'} // 0, 0, "No new job for $weighting" );
+	}
+};
 done_testing;

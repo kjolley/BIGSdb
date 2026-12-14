@@ -32,6 +32,7 @@ our @EXPORT_OK = qw(
   group_identical_sequences
   get_alignment_summary
   get_consensus_from_sites
+  get_codon_usage
 );
 
 sub _prepare {
@@ -411,14 +412,9 @@ sub translate_records {
 	my $translation_table = $options->{'translation_table'} // 11;
 	croak 'Invalid reading frame'
 	  if ref $orf || $orf !~ /\A[1-6]\z/x;
-	croak 'Invalid translation table'
-	  if ref $translation_table
-	  || $translation_table !~ /\A[1-9][0-9]*\z/x;
 	my ( $rows, undef, undef ) =
 	  _prepare( $records, { data_type => 'DNA' } );
-	my $codon_table = Bio::Tools::CodonTable->new( -id => $translation_table );
-	croak 'Unsupported translation table'
-	  if $codon_table->id != $translation_table;
+	my $codon_table = _get_codon_table($translation_table);
 	my @translated;
 
 	for my $i ( 0 .. $#$rows ) {
@@ -437,17 +433,16 @@ sub translate_records {
 	return \@translated;
 }
 
-sub _translate_sequence {
-	my ( $sequence, $orf, $codon_table ) = @_;
-	my $nucleotide_length = length $sequence;
-	my $offset            = ( $orf - 1 ) % 3;
+sub _get_coding_sequence {
+	my ( $sequence, $orf ) = @_;
+	my $offset = ( $orf - 1 ) % 3;
 	if ( $orf > 3 ) {
 		$sequence = reverse $sequence;
 		$sequence =~ tr/ACGTRYSWKMBDHVN/TGCAYRSWMKVHDBN/;
 	}
 	my $frame_length =
-		$nucleotide_length > $offset
-	  ? $nucleotide_length - $offset
+		length $sequence > $offset
+	  ? length($sequence) - $offset
 	  : 0;
 	my $remainder     = $frame_length % 3;
 	my $coding_length = $frame_length - $remainder;
@@ -455,7 +450,15 @@ sub _translate_sequence {
 	  $coding_length
 	  ? substr( $sequence, $offset, $coding_length )
 	  : q();
-	my $protein = q();
+	return ( $coding_sequence, $remainder );
+}
+
+sub _translate_sequence {
+	my ( $sequence, $orf, $codon_table ) = @_;
+	my $nucleotide_length = length $sequence;
+	my ( $coding_sequence, $remainder ) = _get_coding_sequence( $sequence, $orf );
+	my $coding_length = length $coding_sequence;
+	my $protein       = q();
 	for ( my $i = 0 ; $i < $coding_length ; $i += 3 ) {
 		my $codon = substr( $coding_sequence, $i, 3 );
 		$protein .= uc $codon_table->translate($codon);
@@ -481,6 +484,131 @@ sub _translate_sequence {
 			incomplete_codon  => $remainder
 		}
 	};
+}
+
+sub _get_codon_table {
+	my ($translation_table) = @_;
+	croak 'Invalid translation table'
+	  if ref $translation_table
+	  || $translation_table !~ /\A[1-9][0-9]*\z/x;
+	my $codon_table = Bio::Tools::CodonTable->new( -id => $translation_table );
+	croak 'Unsupported translation table'
+	  if $codon_table->id != $translation_table;
+	return $codon_table;
+}
+
+sub get_codon_usage {
+	my ( $records, $options ) = @_;
+	$options //= {};
+	croak 'Expected an options hash reference'
+	  if ref $options ne 'HASH';
+	my $orf               = $options->{'orf'}               // 1;
+	my $translation_table = $options->{'translation_table'} // 11;
+	croak 'Invalid reading frame'
+	  if ref $orf || $orf !~ /\A[1-6]\z/x;
+	my ( $rows, undef, undef ) =
+	  _prepare( $records, { data_type => 'DNA' } );
+	my $codon_table = _get_codon_table($translation_table);
+	my $stats       = _count_codons( $rows, $orf );
+	$stats->{'orf'}               = $orf;
+	$stats->{'translation_table'} = $translation_table;
+	$stats->{'record_count'}      = scalar @$rows;
+	$stats->{'codons'} = _get_codon_usage_rows( $stats->{'counts'}, $stats->{'valid_codon_count'}, $codon_table );
+	return $stats;
+}
+
+sub _count_codons {
+	my ( $rows, $orf ) = @_;
+	my $stats = {
+		sequence_count              => 0,
+		complete_codon_count        => 0,
+		valid_codon_count           => 0,
+		ambiguous_codon_count       => 0,
+		incomplete_sequence_count   => 0,
+		incomplete_nucleotide_count => 0,
+		counts                      => {}
+	};
+	my @valid = ( 0, 0, 0 );
+	my @gc    = ( 0, 0, 0 );
+	foreach my $row (@$rows) {
+		my ( $sequence, $weight ) = @$row;
+		croak 'Invalid nucleotide sequence for codon usage'
+		  if $sequence !~ /\A[ACGTRYSWKMBDHVN]*\z/x;
+		$stats->{'sequence_count'} += $weight;
+		my ( $coding_sequence, $remainder ) = _get_coding_sequence( $sequence, $orf );
+		if ($remainder) {
+			$stats->{'incomplete_sequence_count'}   += $weight;
+			$stats->{'incomplete_nucleotide_count'} += $remainder * $weight;
+		}
+		my $length = length $coding_sequence;
+		for ( my $i = 0 ; $i < $length ; $i += 3 ) {
+			my $codon = substr( $coding_sequence, $i, 3 );
+			$stats->{'complete_codon_count'} += $weight;
+			if ( $codon =~ /\A[ACGT]{3}\z/x ) {
+				$stats->{'counts'}->{$codon}  += $weight;
+				$stats->{'valid_codon_count'} += $weight;
+			} else {
+				$stats->{'ambiguous_codon_count'} += $weight;
+			}
+			foreach my $position ( 0 .. 2 ) {
+				my $base = substr( $codon, $position, 1 );
+				$valid[$position] += $weight
+				  if $base =~ /\A[ACGT]\z/x;
+				$gc[$position] += $weight
+				  if $base eq 'G' || $base eq 'C';
+			}
+		}
+	}
+	my $total_valid = $valid[0] + $valid[1] + $valid[2];
+	my $total_gc    = $gc[0] + $gc[1] + $gc[2];
+	$stats->{'gc_proportion'} = $total_valid ? $total_gc / $total_valid : undef;
+	foreach my $position ( 0 .. 2 ) {
+		my $number = $position + 1;
+		$stats->{"gc${number}_proportion"} =
+			$valid[$position]
+		  ? $gc[$position] / $valid[$position]
+		  : undef;
+	}
+	$stats->{'valid_nucleotide_count'} = $total_valid;
+	$stats->{'gc_nucleotide_count'}    = $total_gc;
+	return $stats;
+}
+
+sub _get_codon_usage_rows {
+	my ( $counts, $total, $codon_table ) = @_;
+	my %amino_acids;
+	my %amino_acid_counts;
+	my %degeneracy;
+	foreach my $base1 (qw(A C G T)) {
+		foreach my $base2 (qw(A C G T)) {
+			foreach my $base3 (qw(A C G T)) {
+				my $codon      = "$base1$base2$base3";
+				my $amino_acid = uc $codon_table->translate($codon);
+				$amino_acids{$codon} = $amino_acid;
+				$degeneracy{$amino_acid}++;
+				$amino_acid_counts{$amino_acid} += $counts->{$codon} // 0;
+			}
+		}
+	}
+	my @rows;
+	foreach my $codon ( sort { $amino_acids{$a} cmp $amino_acids{$b} || $a cmp $b } keys %amino_acids ) {
+		my $amino_acid = $amino_acids{$codon};
+		my $count      = $counts->{$codon} // 0;
+		my $aa_count   = $amino_acid_counts{$amino_acid};
+		my $fraction   = $aa_count ? $count / $aa_count : undef;
+		push @rows,
+		  {
+			codon      => $codon,
+			amino_acid => $amino_acid,
+			count      => $count,
+			fraction   => $fraction,
+			frequency  => $total ? 1000 * $count / $total
+			: undef,
+			rscu => defined $fraction ? $fraction * $degeneracy{$amino_acid}
+			: undef
+		  };
+	}
+	return \@rows;
 }
 
 sub group_identical_sequences {

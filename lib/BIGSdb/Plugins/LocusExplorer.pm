@@ -28,6 +28,7 @@ use BIGSdb::SequenceAnalysis qw(
   get_length_histogram
   get_alignment_summary
   get_consensus_from_sites
+  get_codon_usage
 );
 use BIGSdb::IsolateSequenceDataset;
 use BIGSdb::SequenceDataset qw(get_dataset_isolate_ids);
@@ -635,6 +636,7 @@ sub _get_available_isolate_analyses {
 	if (   $locus_info->{'data_type'} eq 'DNA'
 		&& $locus_info->{'coding_sequence'} )
 	{
+		push @analyses, 'codon';
 		push @analyses, 'translate';
 	}
 	return \@analyses;
@@ -1676,13 +1678,14 @@ sub _print_completed_acquisition {
 	} elsif ( $analysis eq 'snp' ) {
 		$context->{'dataset'} = $dataset;
 		$self->_start_alignment( $context, $dataset->{'records'} );
+	} elsif ( $analysis eq 'codon' ) {
+		$self->_print_isolate_codon_usage( $dataset, $locus_info );
 	} elsif ( $analysis eq 'translate' ) {
 		$context->{'dataset'} = $dataset;
 		$self->_start_isolate_translation($context);
 	} else {
 		$self->print_bad_status( { message => q(This isolate analysis is not yet available.) } );
 	}
-	return 1;
 	return 1;
 }
 
@@ -3959,6 +3962,28 @@ sub _get_selected_alleles {
 	return \@seqs;
 }
 
+sub _print_isolate_codon_usage {
+	my ( $self, $dataset, $locus_info ) = @_;
+	my $weighting = $self->_get_isolate_weighting;
+	my $records   = $self->_get_weighted_dataset_records( $dataset, $weighting );
+	my $stats     = get_codon_usage(
+		$records,
+		{
+			orf               => $locus_info->{'orf'}               // 1,
+			translation_table => $self->{'system'}->{'codon_table'} // 11
+		}
+	);
+	$self->_print_isolate_codon_summary( $dataset->{'locus'}, $stats, $weighting );
+	if ( !$stats->{'valid_codon_count'} ) {
+		$self->print_bad_status( { message => q(No unambiguous codons are available for analysis.) } );
+		return;
+	}
+	$self->_print_isolate_codon_charts($stats);
+	$self->_print_isolate_codon_table($stats);
+	$self->_print_isolate_codon_downloads( $stats, $weighting );
+	return;
+}
+
 sub _codon {
 	my ( $self, $locus, $allele_ids ) = @_;
 	my $q = $self->{'cgi'};
@@ -4027,6 +4052,205 @@ sub _codon {
 	say q(</tbody></table>);
 	unlink $outfile;
 	say q(</div></div>);
+	return;
+}
+
+sub _get_isolate_codon_metrics {
+	my ( $self, $stats, $weighting ) = @_;
+	my $label = $self->_get_isolate_weighting_label($weighting);
+	return [
+		[ "$label analysed",                  $stats->{'sequence_count'} ],
+		[ 'Complete codons',                  $stats->{'complete_codon_count'} ],
+		[ 'Unambiguous codons',               $stats->{'valid_codon_count'} ],
+		[ 'Ambiguous codons',                 $stats->{'ambiguous_codon_count'} ],
+		[ 'Sequences with incomplete codons', $stats->{'incomplete_sequence_count'} ],
+		[ 'Trailing nucleotides excluded',    $stats->{'incomplete_nucleotide_count'} ]
+	];
+}
+
+sub _get_codon_gc_metrics {
+	my ( $self, $stats ) = @_;
+	my @metrics;
+	foreach my $item (
+		[ 'Coding GC content', 'gc_proportion' ],
+		[ 'GC1',               'gc1_proportion' ],
+		[ 'GC2',               'gc2_proportion' ],
+		[ 'GC3',               'gc3_proportion' ]
+	  )
+	{
+		my ( $label, $key ) = @$item;
+		my $value =
+		  defined $stats->{$key}
+		  ? BIGSdb::Utils::decimal_place( 100 * $stats->{$key}, 2 ) . '%'
+		  : '-';
+		push @metrics, [ $label, $value ];
+	}
+	return \@metrics;
+}
+
+sub _print_isolate_codon_summary {
+	my ( $self, $locus, $stats, $weighting ) = @_;
+	my $cleaned = $self->clean_locus($locus);
+	my $label   = $self->_get_isolate_weighting_label($weighting);
+	say q(<div class="box" id="isolate_codon_summary">);
+	say q(<h2>Codon usage</h2>);
+	say qq(<h3>$cleaned</h3>);
+	say qq(<p>ORF: $stats->{'orf'}; ) . qq(genetic code: $stats->{'translation_table'}.</p>);
+	say qq(<p class="comment">Weighting: $label.</p>);
+	$self->_print_metrics( $self->_get_isolate_codon_metrics( $stats, $weighting ) );
+	say q(<h3>Coding sequence GC content</h3>);
+	$self->_print_metrics( $self->_get_codon_gc_metrics($stats) );
+	say q(<p class="comment">GC content is calculated from unambiguous )
+	  . q(nucleotides within complete codons. )
+	  . q(Ambiguous codons and incomplete terminal codons are excluded )
+	  . q(from synonymous codon usage calculations.</p>);
+	say q(</div>);
+	return;
+}
+
+sub _get_isolate_codon_chart_data {
+	my ( $self, $stats ) = @_;
+	my @gc_data;
+	foreach my $position ( 1 .. 3 ) {
+		my $value = $stats->{"gc${position}_proportion"};
+		push @gc_data,
+		  {
+			label => "GC$position",
+			value => defined $value ? 100 * $value : undef
+		  };
+	}
+	my %amino_acid_counts;
+	my @rscu_data;
+	foreach my $row ( @{ $stats->{'codons'} } ) {
+		$amino_acid_counts{ $row->{'amino_acid'} } +=
+		  $row->{'count'};
+		next if !defined $row->{'rscu'};
+		push @rscu_data,
+		  {
+			label => "$row->{'codon'} ($row->{'amino_acid'})",
+			value => $row->{'rscu'}
+		  };
+	}
+	my @amino_acid_data;
+	foreach my $amino_acid ( sort keys %amino_acid_counts ) {
+		push @amino_acid_data,
+		  {
+			label => $amino_acid,
+			value => 100 * $amino_acid_counts{$amino_acid} / $stats->{'valid_codon_count'}
+		  };
+	}
+	return [
+		{
+			id        => 'locus_codon_gc_chart',
+			title     => 'GC content by codon position',
+			'x_label' => 'Codon position',
+			'y_label' => 'GC content (%)',
+			type      => 'bar',
+			data      => \@gc_data
+		},
+		{
+			id        => 'locus_codon_amino_acid_chart',
+			title     => 'Encoded amino acid composition',
+			'x_label' => 'Amino acid',
+			'y_label' => 'Proportion of codons (%)',
+			type      => 'bar',
+			data      => \@amino_acid_data
+		},
+		{
+			id        => 'locus_codon_rscu_chart',
+			title     => 'Relative synonymous codon usage',
+			'x_label' => 'Codon (amino acid)',
+			'y_label' => 'RSCU',
+			type      => 'bar',
+			data      => \@rscu_data
+		}
+	];
+}
+
+sub _print_isolate_codon_charts {
+	my ( $self, $stats ) = @_;
+	my $charts = $self->_get_isolate_codon_chart_data($stats);
+	$self->_print_overview_charts($charts);
+	return;
+}
+
+sub _print_isolate_codon_table {
+	my ( $self, $stats ) = @_;
+	say q(<div class="box" id="isolate_codon_table">);
+	say q(<h3>Codon usage statistics</h3>);
+	say q(<p class="comment">Fraction is the proportion of synonymous codons. )
+	  . q(Frequency is the number per 1,000 unambiguous codons. )
+	  . q(RSCU is relative synonymous codon usage; a value of 1 )
+	  . q(indicates equal usage within a synonymous group.</p>);
+	say q(<div class="scrollable">);
+	say q(<table class="tablesorter"><thead><tr>)
+	  . q(<th>Codon</th><th>Amino acid</th>)
+	  . q(<th>Fraction</th><th>Frequency</th>)
+	  . q(<th>RSCU</th><th>Number</th>)
+	  . q(</tr></thead><tbody>);
+	foreach my $row ( @{ $stats->{'codons'} } ) {
+		my $amino_acid =
+		  $row->{'amino_acid'} eq '*'
+		  ? 'Stop'
+		  : $row->{'amino_acid'};
+		my $count = BIGSdb::Utils::commify( $row->{'count'} );
+		say qq(<tr><td>$row->{'codon'}</td><td>$amino_acid</td>);
+		foreach my $key (qw(fraction frequency rscu)) {
+			my $value =
+			  defined $row->{$key}
+			  ? BIGSdb::Utils::decimal_place( $row->{$key}, 3 )
+			  : '-';
+			say qq(<td>$value</td>);
+		}
+		say qq(<td>$count</td></tr>);
+	}
+	say q(</tbody></table></div></div>);
+	return;
+}
+
+sub _get_isolate_codon_rows {
+	my ( $self, $stats ) = @_;
+	my @rows = ( [qw(Codon Amino_acid Fraction Frequency RSCU Count)] );
+	foreach my $row ( @{ $stats->{'codons'} } ) {
+		push @rows, [ map { $row->{$_} // q() } qw(codon amino_acid fraction frequency rscu count) ];
+	}
+	return \@rows;
+}
+
+sub _get_isolate_codon_summary_rows {
+	my ( $self, $stats, $weighting ) = @_;
+	my @rows = ( [ 'Statistic', 'Value' ], [ 'Weighting', $weighting ] );
+	foreach my $key (
+		qw(orf translation_table record_count sequence_count
+		complete_codon_count valid_codon_count
+		ambiguous_codon_count incomplete_sequence_count
+		incomplete_nucleotide_count valid_nucleotide_count
+		gc_nucleotide_count gc_proportion gc1_proportion
+		gc2_proportion gc3_proportion)
+	  )
+	{
+		push @rows, [ $key, $stats->{$key} // q() ];
+	}
+	return \@rows;
+}
+
+sub _print_isolate_codon_downloads {
+	my ( $self, $stats, $weighting ) = @_;
+	my $prefix     = BIGSdb::Utils::get_random();
+	my $label      = $self->_get_isolate_weighting_label($weighting);
+	my $text_files = [
+		{
+			filename => "${prefix}_codon_usage.txt",
+			label    => "Codon usage ($label)",
+			rows     => $self->_get_isolate_codon_rows($stats)
+		},
+		{
+			filename => "${prefix}_codon_summary.txt",
+			label    => "Codon usage summary ($label)",
+			rows     => $self->_get_isolate_codon_summary_rows( $stats, $weighting )
+		}
+	];
+	$self->_print_analysis_downloads( [], $text_files );
 	return;
 }
 
@@ -4249,8 +4473,8 @@ sub _store_local_alignment_resource {
 sub _get_local_alignment_resource {
 	my ( $self, $resource_id, $locus ) = @_;
 	return if !defined $resource_id;
-	return if $resource_id !~ /\A([0-9a-f]{64})\z/x;
-	$resource_id = $1;
+	($resource_id) = $resource_id =~ /\A([0-9a-f]{64})\z/x;
+	return if !defined $resource_id;
 	my $path = "$self->{'config'}->{'secure_tmp_dir'}/BIGSdb_$resource_id.analysis";
 	return if !-f $path;
 	return if -l $path;
