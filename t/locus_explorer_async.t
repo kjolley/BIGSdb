@@ -3002,4 +3002,20 @@ subtest 'Nucleotide composition retains standard colouring' => sub {
 	like( $plugin->_get_overview_chart_javascript($composition),
 		qr/\Abb\.generate\(/x, 'Standard chart generator retained' );
 };
+subtest 'Locus Explorer declares plugin stylesheet' => sub {
+	my $plugin = make_plugin();
+	my $values = $plugin->get_initiation_values;
+	is( $values->{'pluginCSS'}, 'LocusExplorer.min.css', 'Plugin stylesheet declared' );
+	is( $values->{'pluginJS'},  'LocusExplorer.min.js',  'Plugin JavaScript retained' );
+	ok( $values->{'billboard'}, 'Chart dependency retained' );
+	ok( $values->{'select2'},   'Select2 dependency retained' );
+};
+subtest 'Locus Explorer AJAX responses do not load stylesheet' => sub {
+	my $plugin = make_plugin();
+	foreach my $function (qw(analysisStatus analysisResults)) {
+		$plugin->{'cgi'}->param( function => $function );
+		my $values = $plugin->get_initiation_values;
+		ok( !exists $values->{'pluginCSS'}, "No stylesheet declaration for $function" );
+	}
+};
 done_testing;

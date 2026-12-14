@@ -913,7 +913,7 @@ sub _get_meta_data {
 sub _get_stylesheets {
 	my ($self)  = @_;
 	my $system  = $self->{'system'};
-	my $version = '20261208';
+	my $version = '20261214';
 	my @filenames;
 	push @filenames, q(dropzone.css)                                          if $self->{'dropzone'};
 	push @filenames, q(billboard.min.css)                                     if $self->{'billboard'};
@@ -931,6 +931,9 @@ sub _get_stylesheets {
 		push @filenames, q(cookieconsent.min.css);
 	}
 	push @filenames, qw(jquery-ui.min.css fontawesome-all.min.css bigsdb.min.css);
+	if ( $self->{'pluginCSS'} ) {
+		push @filenames, "Plugins/$self->{'pluginCSS'}";
+	}
 	my @paths;
 	foreach my $filename (@filenames) {
 		my $stylesheet;

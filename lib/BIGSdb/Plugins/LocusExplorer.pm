@@ -107,6 +107,7 @@ sub get_initiation_values {
 		select2            => 1,
 		billboard          => 1,
 		pluginJS           => 'LocusExplorer.min.js',
+		pluginCSS          => 'LocusExplorer.min.css',
 		noCache            => 1,
 		allowExpand        => 1
 	};
