@@ -1055,8 +1055,8 @@ sub _get_overview_chart_data {
 		  {
 			id      => 'locus_length_chart',
 			title   => 'Sequence length distribution',
-			x_label => "Sequence length ($unit)",
-			y_label => $count_label,
+			'x_label' => "Sequence length ($unit)",
+			'y_label' => $count_label,
 			type    => 'bar',
 			data    => get_length_histogram( $stats->{'length_counts'} )
 		  };
@@ -1066,22 +1066,24 @@ sub _get_overview_chart_data {
 		  {
 			id      => 'locus_gc_chart',
 			title   => 'GC content distribution',
-			x_label => 'GC content (%)',
-			y_label => $count_label,
+			'x_label' => 'GC content (%)',
+			'y_label' => $count_label,
 			type    => 'bar',
 			data    => $self->_get_gc_histogram($stats)
 		  };
 	}
 	if ( $stats->{'valid_count'} ) {
-		push @charts,
-		  {
+		my $chart = {
 			id      => 'locus_composition_chart',
 			title   => 'Residue composition',
-			x_label => 'Residue',
-			y_label => 'Proportion (%)',
+			'x_label' => 'Residue',
+			'y_label' => 'Proportion (%)',
 			type    => 'bar',
 			data    => $self->_get_composition_data( $context, $stats )
-		  };
+		};
+		$chart->{'property_colouring'} = 1
+		  if $context->{'locus_info'}->{'data_type'} eq 'peptide';
+		push @charts, $chart;
 	}
 	my $growth =
 	  $context->{'dataset'}
@@ -2710,20 +2712,23 @@ sub _get_gc_histogram {
 
 sub _get_composition_data {
 	my ( $self, $context, $stats ) = @_;
+	my $dna = $context->{'locus_info'}->{'data_type'} eq 'DNA';
 	my @residues =
-	  $context->{'locus_info'}->{'data_type'} eq 'DNA'
+	  $dna
 	  ? qw(A C G T)
 	  : qw(A C D E F G H I K L M N P Q R S T V W Y);
 	return [] if !$stats->{'valid_count'};
+
 	my @data;
 	foreach my $residue (@residues) {
 		my $count = $stats->{'counts'}->{$residue} // 0;
-		push @data,
-		  {
+		my $datum = {
 			label => $residue,
 			value => 100 * $count / $stats->{'valid_count'},
 			count => $count
-		  };
+		};
+		$datum->{'amino_acid'} = $residue if !$dna;
+		push @data, $datum;
 	}
 	return \@data;
 }
@@ -2798,7 +2803,7 @@ sub _get_next_registration_period {
 	return sprintf '%04d-%02d-%02d', $date[5] + 1900, $date[4] + 1, $date[3];
 }
 
-sub _print_codon_colour_controls {
+sub _print_property_colour_controls { 
 	my ($self) = @_;
 	say q(<div class="le_codon_colour_controls">);
 	say q(<label for="le_codon_colouring">Chart colouring: </label>);
@@ -2816,7 +2821,7 @@ sub _print_overview_charts {
 	return if !@$charts;
 	say q(<div class="box locus_explorer_chart_panel">);
 	if ( grep { $_->{'property_colouring'} } @$charts ) {
-		$self->_print_codon_colour_controls;
+		$self->_print_property_colour_controls;
 	}
 	say q(<div class="locus_explorer_charts">);
 	foreach my $chart (@$charts) {

@@ -2956,4 +2956,50 @@ subtest 'Codon table uses standard query result styling' => sub {
 	unlike( $html, qr/<tr\ class="td[12]">/x, 'No static row classes interfering with tablesorter' );
 	like( $html, qr/<td>10,000<\/td>/x, 'Large codon count remains formatted' );
 };
+subtest 'Peptide composition supports amino acid property colouring' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $records =
+	  [ { id => 'protein_1', sequence => 'MKA', weight => 9 }, { id => 'protein_2', sequence => 'MKGA', weight => 1 } ];
+	my $stats   = BIGSdb::SequenceAnalysis::get_sequence_stats( $records, { data_type => 'peptide' } );
+	my $context = {
+		locus       => 'test_locus',
+		locus_info  => { data_type => 'peptide' },
+		dataset     => 1,
+		weighting   => 'occurrences',
+		translation => 1
+	};
+	my $charts      = $plugin->_get_overview_chart_data( $context, $records, $stats );
+	my %charts      = map { $_->{'id'} => $_ } @$charts;
+	my $composition = $charts{'locus_composition_chart'};
+	ok( $composition->{'property_colouring'}, 'Peptide composition supports property colouring' );
+
+	foreach my $datum ( @{ $composition->{'data'} } ) {
+		is( $datum->{'amino_acid'}, $datum->{'label'}, 'Amino acid identity retained' );
+	}
+	ok( !$charts{'locus_length_chart'}->{'property_colouring'}, 'Length distribution unaffected' );
+	like(
+		$plugin->_get_overview_chart_javascript($composition),
+		qr/\ABIGSdbLocusExplorer\.generatePropertyChart\(/x,
+		'Property chart generator used'
+	);
+};
+subtest 'Nucleotide composition retains standard colouring' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $records = [ { id => 'sequence_1', sequence => 'ATGC', weight => 10 } ];
+	my $stats   = BIGSdb::SequenceAnalysis::get_sequence_stats( $records, { data_type => 'DNA' } );
+	my $context = {
+		locus      => 'test_locus',
+		locus_info => { data_type => 'DNA' },
+		dataset    => 1,
+		weighting  => 'occurrences'
+	};
+	my $charts = $plugin->_get_overview_chart_data( $context, $records, $stats );
+	my ($composition) = grep { $_->{'id'} eq 'locus_composition_chart' } @$charts;
+	ok( !$composition->{'property_colouring'}, 'Nucleotide composition retains uniform colouring' );
+	foreach my $datum ( @{ $composition->{'data'} } ) {
+		ok( !exists $datum->{'amino_acid'}, 'No amino acid metadata for nucleotide residues' );
+	}
+	like( $plugin->_get_overview_chart_javascript($composition),
+		qr/\Abb\.generate\(/x, 'Standard chart generator retained' );
+};
 done_testing;
