@@ -1793,6 +1793,10 @@ var BIGSdbLocusExplorer = (function() {
                     );
                 }
             });
+        this.$root.find('.variation_copy_all_members')
+            .on('click', function() {
+                self.copyAllMatchingMembers();
+            });
     };
 
     Landscape.prototype.inspectResidue = function(residue, offset) {
@@ -1880,8 +1884,11 @@ var BIGSdbLocusExplorer = (function() {
             .attr('aria-busy', 'true')
             .prop('inert', true);
 
-        this.$root.find('.variation_inspection_navigation button')
-            .prop('disabled', true);
+        this.$root.find(
+            '.variation_inspection_copy, ' +
+            '.variation_inspection_profiles, ' +
+            '.variation_copy_all_members'
+        ).prop('disabled', true);
         const parameters = {
             pos: state.position,
             residue: state.residue,
@@ -2003,12 +2010,26 @@ var BIGSdbLocusExplorer = (function() {
             class: 'locus_explorer_metrics'
         }).appendTo($container);
 
+        const translated = result.operation === 'translate';
+
         const items = [
             ['Matching isolates', result.isolate_count],
             ['Allele occurrences', result.occurrence_count],
             ['Distinct alleles', result.allele_count],
-            ['Distinct sequences', result.sequence_count]
+            [
+                translated
+                    ? 'Distinct nucleotide sequences'
+                    : 'Distinct sequences',
+                result.sequence_count
+            ]
         ];
+
+        if (translated) {
+            items.push([
+                'Distinct proteins',
+                result.protein_count
+            ]);
+        }
 
         items.forEach(function(item) {
             const $metric = $('<div>', {
@@ -2054,6 +2075,19 @@ var BIGSdbLocusExplorer = (function() {
                     : self.createAlleleLink(id);
             }
         );
+
+        const $copyAll = this.$root.find(
+            '.variation_copy_all_members'
+        );
+
+        $copyAll.find('.variation_copy_all_label')
+            .text('Copy all matching ' + unit + ' IDs');
+
+        $copyAll.attr(
+            'title',
+            'Copy all ' + result.total.toLocaleString() +
+            ' matching ' + unit + ' identifiers'
+        ).prop('disabled', !result.total);
 
         this.displayedIds = result.ids.slice();
 
@@ -2728,6 +2762,97 @@ var BIGSdbLocusExplorer = (function() {
         ).prop('disabled', !result.allele_count);
     };
 
+    Landscape.prototype.copyAllMatchingMembers = function() {
+        const self = this;
+        const state = this.inspection;
+
+        if (!state ||
+            !this.isIsolateDataset() ||
+            !this.canInspect() ||
+            this.matchingAllelesRequest) {
+            return;
+        }
+
+        const type = this.$root.find(
+            '.variation_membership_type'
+        ).val() || 'isolates';
+
+        const unit = type === 'isolates'
+            ? 'isolate'
+            : 'allele';
+
+        const $button = this.$root.find(
+            '.variation_copy_all_members'
+        );
+
+        const $status = this.$root.find(
+            '.variation_copy_status'
+        );
+
+        $button.prop('disabled', true);
+
+        $status.text(
+            'Retrieving all matching ' +
+            unit + ' identifiers...'
+        );
+
+        const request = this.requestInspection(
+            'matchingMembers',
+            {
+                pos: state.position,
+                residue: state.residue,
+                membership_type: type
+            }
+        );
+
+        this.matchingAllelesRequest = request;
+
+        request.done(function(result) {
+            if (self.matchingAllelesRequest !== request ||
+                self.inspection !== state) {
+                return;
+            }
+
+            if (result.status !== 'ok' ||
+                result.membership_type !== type ||
+                !Array.isArray(result.ids) ||
+                result.ids.length !== result.total) {
+                $status.text(
+                    result.message ||
+                    'Complete membership is unavailable.'
+                );
+                return;
+            }
+
+            if (!result.ids.length) {
+                $status.text(
+                    'No matching ' + unit + ' identifiers.'
+                );
+                return;
+            }
+
+            self.copyMatchingIds(
+                result.ids, $status, unit
+            );
+        });
+
+        request.fail(function(xhr, status) {
+            if (status !== 'abort' &&
+                self.matchingAllelesRequest === request) {
+                $status.text(
+                    'Unable to retrieve matching ' +
+                    unit + ' identifiers.'
+                );
+            }
+        });
+
+        request.always(function() {
+            if (self.matchingAllelesRequest === request) {
+                self.matchingAllelesRequest = null;
+                $button.prop('disabled', false);
+            }
+        });
+    };
 
     Landscape.prototype.performSiteAlleleAction = function(action) {
         const state = this.inspection;
@@ -2817,7 +2942,9 @@ var BIGSdbLocusExplorer = (function() {
         });
     };
 
-    Landscape.prototype.copyMatchingAlleles = function(ids, $status) {
+    Landscape.prototype.copyMatchingIds = function(
+        ids, $status, unit
+    ) {
         const self = this;
         const text = ids.join('\n');
 
@@ -2830,11 +2957,15 @@ var BIGSdbLocusExplorer = (function() {
         navigator.clipboard.writeText(text).then(function() {
             $status.text(
                 ids.length.toLocaleString() +
-                ' allele identifiers copied.'
+                ' ' + unit + ' identifiers copied.'
             );
         }, function() {
             self.showCopyFallback(text, $status);
         });
+    };
+
+    Landscape.prototype.copyMatchingAlleles = function(ids, $status) {
+        this.copyMatchingIds(ids, $status, 'allele');
     };
 
     Landscape.prototype.showCopyFallback = function(text, $status) {
