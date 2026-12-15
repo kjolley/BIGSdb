@@ -856,6 +856,14 @@ a.variation_allele_id:hover {
 
 /* Integrated Locus Explorer site inspection */
 
+.variation_isolate_metrics {
+	margin: 0.75em 0 1em;
+}
+
+.variation_isolate_metrics .locus_explorer_metrics {
+	grid-template-columns: repeat(auto-fit, minmax(9em, 1fr));
+}
+
 button.variation_inspect_residue {
 	width: 100%;
 	padding: 0.45em 0.6em;

@@ -1632,7 +1632,8 @@ sub _print_completed_isolate_alignment {
 		{
 			data_type       => $params->{'data_type'},
 			isolate_dataset => 1,
-			weighting       => $weighting
+			weighting       => $weighting,
+			job_id          => $job_id
 		}
 	);
 	$self->_print_isolate_variation_downloads( $sites, $weighting );
@@ -1872,10 +1873,15 @@ sub _get_variation_landscape_data {
 		script    => $self->{'system'}->{'script_name'}
 	};
 	if ( $options->{'isolate_dataset'} ) {
-		$data->{'weighting'}          = $options->{'weighting'} // 'occurrences';
-		$data->{'inspection_enabled'} = JSON::false;
-		$data->{'operation'}          = $options->{'translation'} ? 'translate' : 'align';
-		delete $data->{'resource'};
+		$data->{'weighting'} = $options->{'weighting'} // 'occurrences';
+		$data->{'operation'} = $options->{'translation'} ? 'translate' : 'align';
+		my $inspectable = !$options->{'translation'} && defined $options->{'job_id'};
+		$data->{'inspection_enabled'} = $inspectable ? JSON::true : JSON::false;
+		if ($inspectable) {
+			$resource->{'dataset_type'} = 'isolate_sequences';
+		} else {
+			delete $data->{'resource'};
+		}
 	}
 	if ( defined $options->{'unique_sites'} ) {
 		$data->{'unique_sites'} =
@@ -2012,6 +2018,8 @@ sub _print_variation_landscape {
 	if ( !$options->{'isolate_dataset'} ) {
 		$self->_print_sequence_explorer($length);
 		$self->_print_site_membership_panel;
+	} elsif ( $data->{'inspection_enabled'} ) {
+		$self->_print_isolate_membership_panel;
 	}
 	$self->_print_region_finder( $length, $options->{'data_type'} );
 	say qq(<script type="application/json" class="variation_data">$json</script>);
@@ -2317,6 +2325,33 @@ sub _print_site_membership_panel {
 	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></a></p>);
 	say q(</div></details>);
 	say q(<p class="variation_selection_status" role="status"></p>);
+	return;
+}
+
+sub _print_isolate_membership_panel {
+	my ($self) = @_;
+	say q(<details class="variation_site_inspection le_details" hidden>);
+	say q(<summary>);
+	say q(<span class="fas fa-list" aria-hidden="true"></span>);
+	say q(<span>Isolate and allele membership</span>);
+	say q(</summary>);
+	say q(<div class="le_details_content">);
+	say q(<h4 class="variation_inspection_heading"></h4>);
+	say q(<p class="variation_inspection_status" role="status"></p>);
+	say q(<div class="variation_isolate_metrics"></div>);
+	say q(<div class="locus_variation_controls le_membership_actions">);
+	say q(<label>Display <select class="variation_membership_type">);
+	say q(<option value="isolates">Matching isolates</option>);
+	say q(<option value="alleles">Matching alleles</option>);
+	say q(</select></label>);
+	say q(</div>);
+	say q(<div class="variation_inspection_members"></div>);
+	say q(<div class="variation_inspection_navigation"></div>);
+	say q(<button type="button" class="button le_button variation_inspection_copy" disabled>)
+	  . q(<span class="fas fa-copy" aria-hidden="true"></span> )
+	  . q(<span class="variation_copy_label">Copy displayed isolate IDs</span></button>);
+	say q(<p class="variation_copy_status" role="status"></p>);
+	say q(</div></details>);
 	return;
 }
 
@@ -3760,6 +3795,7 @@ sub _get_site_explorer_records {
 		}
 	);
 	return if !$resource;
+	return if ( $resource->{'dataset_type'} // q() ) eq 'isolate_sequences';
 	return $resource->{'records'};
 }
 
@@ -3767,7 +3803,7 @@ sub _get_seq_ruler {
 	my ( $self, $start, $length, $width ) = @_;
 	my $ruler      = '';
 	my $num_labels = ( $width / 10 ) + 1;
-	my @label;    # Position label every 10 bases
+	my @label;                                                                  # Position label every 10 bases
 	push @label, $start;
 	for ( my $i = 1 ; $i < $num_labels ; $i++ ) {
 		my $value = $start - 1 + ( $i * 10 );
@@ -4576,6 +4612,8 @@ sub _get_job_alignment_resource {
 	if ( ( $task->{'params'}->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
 		$resource->{'dataset_type'} = 'isolate_sequences';
 		$resource->{'job_id'}       = $job_id;
+		$resource->{'acquisition_job_id'} =
+		  $task->{'params'}->{'acquisition_job_id'};
 	}
 	return $resource;
 }
@@ -4600,12 +4638,15 @@ sub _sequence_inspection {
 		return;
 	}
 	if ( ( $resource->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
-		say encode_json(
-			{
-				status  => 'unavailable',
-				message => 'Isolate sequence inspection is not yet available.'
-			}
-		);
+		my $response;
+		if ( $function eq 'siteMembers' && $resource->{'operation'} eq 'align' ) {
+			$response = $self->_get_isolate_site_members($resource);
+		}
+		$response //= {
+			status  => 'unavailable',
+			message => 'The requested isolate sequence inspection is unavailable.'
+		};
+		say encode_json($response);
 		return;
 	}
 	my %handlers = (
@@ -4818,6 +4859,87 @@ sub _get_site_members {
 	}
 	$self->_add_allele_site_members( $response, $resource, $matching, $pagination );
 	return $response;
+}
+
+sub _get_isolate_membership_type {
+	my ($self) = @_;
+	my $type = $self->{'cgi'}->param('membership_type') // 'isolates';
+	return if $type ne 'isolates' && $type ne 'alleles';
+	return $type;
+}
+
+sub _get_isolate_alignment_membership {
+	my ( $self, $resource ) = @_;
+	my $acquisition_id = $resource->{'acquisition_job_id'};
+	return if !defined $acquisition_id;
+	my $membership = $self->{'jobManager'}->get_job_data( $acquisition_id, 'membership' );
+	return if ref $membership ne 'HASH';
+	return $membership;
+}
+
+sub _get_matching_isolate_membership {
+	my ( $self, $matching, $membership ) = @_;
+	my %isolates;
+	my %alleles;
+	my $occurrences = 0;
+	foreach my $record (@$matching) {
+		my $members = $membership->{ $record->{'id'} };
+		return if ref $members ne 'ARRAY' || !@$members;
+		return if @$members != ( $record->{'weight'} // 1 );
+		foreach my $member (@$members) {
+			return if ref $member ne 'HASH';
+			my $isolate_id = $member->{'isolate_id'};
+			my $allele_id  = $member->{'allele_id'};
+			return if !defined $isolate_id || !defined $allele_id;
+			return if !BIGSdb::Utils::is_int($isolate_id);
+			return if $isolate_id < 1;
+			return if ref $allele_id;
+			$isolates{$isolate_id} = 1;
+			$alleles{$allele_id}   = 1;
+			$occurrences++;
+		}
+	}
+	return {
+		isolate_ids      => [ sort { $a <=> $b } keys %isolates ],
+		allele_ids       => [ sort keys %alleles ],
+		occurrence_count => $occurrences,
+		sequence_count   => scalar @$matching
+	};
+}
+
+sub _get_isolate_site_members {
+	my ( $self, $resource ) = @_;
+	return if $resource->{'operation'} ne 'align';
+	my $site = $self->_get_inspection_site($resource);
+	return if !$site;
+	my $pagination = $self->_get_inspection_pagination( DEFAULT_INSPECTION_LIMIT, MAX_INSPECTION_LIMIT );
+	return if !$pagination;
+	my $type = $self->_get_isolate_membership_type;
+	return if !$type;
+	my $matching   = $self->_get_records_at_site( $resource->{'records'}, $site );
+	my $membership = $self->_get_isolate_alignment_membership($resource);
+	return if !$membership;
+	my $members = $self->_get_matching_isolate_membership( $matching, $membership );
+	return if !$members;
+	my $ids =
+		$type eq 'isolates'
+	  ? $members->{'isolate_ids'}
+	  : $members->{'allele_ids'};
+	return {
+		status           => 'ok',
+		dataset_type     => 'isolate_sequences',
+		operation        => 'align',
+		position         => $site->{'position'},
+		residue          => $site->{'residue'},
+		membership_type  => $type,
+		isolate_count    => scalar @{ $members->{'isolate_ids'} },
+		allele_count     => scalar @{ $members->{'allele_ids'} },
+		occurrence_count => $members->{'occurrence_count'},
+		sequence_count   => $members->{'sequence_count'},
+		total            => scalar @$ids,
+		ids              => $self->_paginate_inspection_records( $ids, $pagination ),
+		%$pagination
+	};
 }
 
 sub _add_allele_site_members {

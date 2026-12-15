@@ -479,6 +479,10 @@ var BIGSdbLocusExplorer = (function() {
         );
     };
 
+    Landscape.prototype.isIsolateDataset = function() {
+        return this.data.dbtype === 'isolates';
+    };
+
     Landscape.prototype.getWeightingLabel = function() {
         if (this.data.dbtype === 'isolates') {
             if (this.data.weighting === 'distinct_proteins') {
@@ -1745,6 +1749,7 @@ var BIGSdbLocusExplorer = (function() {
             '.variation_inspection_navigation, ' +
             '.variation_protein_members, ' +
             '.variation_profile_results, ' +
+            '.variation_isolate_metrics, ' +
             '.variation_copy_status'
         ).empty();
 
@@ -1779,6 +1784,14 @@ var BIGSdbLocusExplorer = (function() {
         this.$root.find('.variation_analyse_alleles')
             .on('click', function() {
                 self.performSiteAlleleAction('analyse');
+            });
+        this.$root.find('.variation_membership_type')
+            .on('change', function() {
+                if (self.inspection) {
+                    self.inspectResidue(
+                        self.inspection.residue, 0
+                    );
+                }
             });
     };
 
@@ -1869,12 +1882,21 @@ var BIGSdbLocusExplorer = (function() {
 
         this.$root.find('.variation_inspection_navigation button')
             .prop('disabled', true);
-        const request = this.requestInspection('siteMembers', {
+        const parameters = {
             pos: state.position,
             residue: state.residue,
             offset: state.offset,
             limit: state.limit
-        });
+        };
+
+        if (this.isIsolateDataset()) {
+            parameters.membership_type = this.$root
+                .find('.variation_membership_type').val() || 'isolates';
+        }
+
+        const request = this.requestInspection(
+            'siteMembers', parameters
+        );
 
         this.inspectionRequest = request;
 
@@ -1919,6 +1941,12 @@ var BIGSdbLocusExplorer = (function() {
     };
 
     Landscape.prototype.renderInspectionMembers = function(result) {
+
+        if (result.dataset_type === 'isolate_sequences') {
+            this.renderIsolateMembership(result);
+            return;
+        }
+
         const self = this;
 
         const $members = this.$root.find(
@@ -1965,6 +1993,96 @@ var BIGSdbLocusExplorer = (function() {
 
         this.updateSequenceFilterControl();
     };
+
+
+    Landscape.prototype.renderIsolateMembershipMetrics = function(result) {
+        const $container = this.$root
+            .find('.variation_isolate_metrics').empty();
+
+        const $metrics = $('<div>', {
+            class: 'locus_explorer_metrics'
+        }).appendTo($container);
+
+        const items = [
+            ['Matching isolates', result.isolate_count],
+            ['Allele occurrences', result.occurrence_count],
+            ['Distinct alleles', result.allele_count],
+            ['Distinct sequences', result.sequence_count]
+        ];
+
+        items.forEach(function(item) {
+            const $metric = $('<div>', {
+                class: 'locus_explorer_metric'
+            }).appendTo($metrics);
+
+            $('<div>', {
+                class: 'locus_explorer_metric_label'
+            }).text(item[0]).appendTo($metric);
+
+            $('<div>', {
+                class: 'locus_explorer_metric_value'
+            }).text(
+                Number(item[1]).toLocaleString()
+            ).appendTo($metric);
+        });
+    };
+
+    Landscape.prototype.renderIsolateMembership = function(result) {
+        const self = this;
+
+        const $members = this.$root.find(
+            '.variation_inspection_members'
+        ).empty();
+
+        const isolates = result.membership_type === 'isolates';
+        const unit = isolates ? 'isolate' : 'allele';
+
+        this.renderIsolateMembershipMetrics(result);
+
+        this.$root.find('.variation_inspection_status')
+            .text(
+                result.total.toLocaleString() +
+                ' matching ' + unit + ' identifier(s).'
+            );
+
+        this.renderNomenclatureIds(
+            $members,
+            result.ids,
+            function(id) {
+                return isolates
+                    ? self.createIsolateLink(id)
+                    : self.createAlleleLink(id);
+            }
+        );
+
+        this.displayedIds = result.ids.slice();
+
+        const $copy = this.$root.find(
+            '.variation_inspection_copy'
+        );
+
+        $copy.find('.variation_copy_label')
+            .text('Copy displayed ' + unit + ' IDs');
+
+        $copy.attr(
+            'title',
+            'Copy ' + result.ids.length.toLocaleString() +
+            ' displayed ' + unit + ' identifiers'
+        ).prop('disabled', !result.ids.length);
+
+        this.$root.find('.variation_copy_status').empty();
+
+        this.renderInspectionPagination(
+            this.$root.find('.variation_inspection_navigation'),
+            result,
+            function(offset) {
+                self.inspectResidue(
+                    self.inspection.residue, offset
+                );
+            }
+        );
+    };
+
 
 
     Landscape.prototype.showMatchingSequences = function() {
@@ -2973,8 +3091,16 @@ var BIGSdbLocusExplorer = (function() {
 
         const count = this.displayedIds.length;
 
+        const unit = this.isIsolateDataset() &&
+            this.$root.find('.variation_membership_type').val() === 'isolates'
+            ? 'isolate'
+            : 'allele';
+
         navigator.clipboard.writeText(text).then(function() {
-            $status.text(count + ' allele identifier(s) copied.');
+            $status.text(
+                count.toLocaleString() + ' ' +
+                unit + ' identifier(s) copied.'
+            );
         }, function() {
             $status.text('Unable to access the clipboard.');
         });
@@ -3225,6 +3351,7 @@ var BIGSdbLocusExplorer = (function() {
         const $link = this.$root.find('.variation_site_link');
 
         if (!this.canInspect() ||
+            this.isIsolateDataset() ||
             resource.operation === 'translate') {
             $link.prop('hidden', true);
             return;
@@ -3607,6 +3734,21 @@ var BIGSdbLocusExplorer = (function() {
                 page: page
             }, parameters)
         );
+    };
+
+    Landscape.prototype.createIsolateLink = function(id) {
+        const url = this.data.script + '?' + $.param({
+            db: this.data.resource.db,
+            page: 'info',
+            id: id
+        });
+
+        return $('<a>', {
+            href: url,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            title: 'View isolate ' + id + ' information'
+        }).text(id);
     };
 
     Landscape.prototype.createAlleleLink = function(id) {

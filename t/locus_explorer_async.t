@@ -3018,4 +3018,229 @@ subtest 'Locus Explorer AJAX responses do not load stylesheet' => sub {
 		ok( !exists $values->{'pluginCSS'}, "No stylesheet declaration for $function" );
 	}
 };
+
+sub make_isolate_inspection_resource {
+	return {
+		dataset_type       => 'isolate_sequences',
+		operation          => 'align',
+		data_type          => 'DNA',
+		locus              => 'test_locus',
+		job_id             => 'BIGSdb_67890',
+		acquisition_job_id => 'BIGSdb_12345',
+		records            => [
+			{ id => 'sequence_1', sequence => 'AAAA', weight => 3 },
+			{ id => 'sequence_2', sequence => 'AGAA', weight => 2 },
+			{ id => 'sequence_3', sequence => 'GAAA', weight => 1 }
+		]
+	};
+}
+
+sub make_isolate_inspection_membership {
+	return {
+		sequence_1 => [
+			{ isolate_id => 1, allele_id => '1' },
+			{ isolate_id => 2, allele_id => '1' },
+			{ isolate_id => 3, allele_id => '2' }
+		],
+		sequence_2 => [ { isolate_id => 1, allele_id => '3' }, { isolate_id => 4, allele_id => '3' } ],
+		sequence_3 => [ { isolate_id => 5, allele_id => '4' } ]
+	};
+}
+subtest 'Matching isolate membership deduplicates identifiers' => sub {
+	my $plugin     = make_versioned_isolate_plugin();
+	my $resource   = make_isolate_inspection_resource();
+	my $membership = make_isolate_inspection_membership();
+	my $matching   = $plugin->_get_records_at_site( $resource->{'records'}, { position => 1, residue => 'A' } );
+	my $members    = $plugin->_get_matching_isolate_membership( $matching, $membership );
+	is_deeply( $members->{'isolate_ids'}, [ 1, 2, 3, 4 ], 'Isolate with multiple matching designations counted once' );
+	is_deeply( $members->{'allele_ids'}, [ '1', '2', '3' ], 'Distinct allele identifiers retained' );
+	is( $members->{'occurrence_count'}, 5, 'Five allele occurrences' );
+	is( $members->{'sequence_count'},   2, 'Two distinct sequences' );
+};
+subtest 'Isolate site membership pagination' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( pos             => 1 );
+	$q->param( residue         => 'A' );
+	$q->param( membership_type => 'isolates' );
+	$q->param( limit           => 2 );
+	$q->param( offset          => 0 );
+	my $first = $plugin->_get_isolate_site_members($resource);
+	is( $first->{'status'},           'ok', 'Membership retrieved' );
+	is( $first->{'total'},            4,    'Four matching isolates' );
+	is( $first->{'isolate_count'},    4,    'Isolate count retained' );
+	is( $first->{'allele_count'},     3,    'Distinct allele count retained' );
+	is( $first->{'occurrence_count'}, 5,    'Occurrence count retained' );
+	is( $first->{'sequence_count'},   2,    'Distinct sequence count retained' );
+	is_deeply( $first->{'ids'}, [ 1, 2 ], 'First isolate page' );
+	$q->param( offset => 2 );
+	my $second = $plugin->_get_isolate_site_members($resource);
+	is_deeply( $second->{'ids'}, [ 3, 4 ], 'Second isolate page' );
+	is( $second->{'total'}, 4, 'Total unchanged during pagination' );
+	$q->param( offset => 4 );
+	my $empty = $plugin->_get_isolate_site_members($resource);
+	is_deeply( $empty->{'ids'}, [], 'Offset beyond final page handled' );
+};
+subtest 'Isolate site allele membership pagination' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( pos             => 1 );
+	$q->param( residue         => 'A' );
+	$q->param( membership_type => 'alleles' );
+	$q->param( limit           => 2 );
+	$q->param( offset          => 0 );
+	my $first = $plugin->_get_isolate_site_members($resource);
+	is( $first->{'membership_type'}, 'alleles', 'Allele display selected' );
+	is( $first->{'total'},           3,         'Three distinct matching alleles' );
+	is_deeply( $first->{'ids'}, [ '1', '2' ], 'First allele page' );
+	$q->param( offset => 2 );
+	my $second = $plugin->_get_isolate_site_members($resource);
+	is_deeply( $second->{'ids'}, ['3'], 'Final allele page' );
+	is( $second->{'isolate_count'}, 4, 'Isolate count remains available' );
+};
+subtest 'Isolate membership independent of analytical weighting' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( pos       => 1 );
+	$q->param( residue   => 'A' );
+	$q->param( weighting => 'occurrences' );
+	my $weighted = $plugin->_get_isolate_site_members($resource);
+	$q->param( weighting => 'distinct_sequences' );
+	my $distinct = $plugin->_get_isolate_site_members($resource);
+	is_deeply( $distinct, $weighted, 'Membership unchanged by statistical weighting' );
+};
+subtest 'Invalid isolate membership resource rejected' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'cgi'}->param( pos     => 1 );
+	$plugin->{'cgi'}->param( residue => 'A' );
+	my $data = $plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'} = {};
+	ok( !$plugin->_get_isolate_site_members($resource), 'Missing membership rejected' );
+	$data->{'membership'} = make_isolate_inspection_membership();
+	delete $data->{'membership'}->{'sequence_1'};
+	ok( !$plugin->_get_isolate_site_members($resource), 'Missing sequence membership rejected' );
+	$data->{'membership'} = make_isolate_inspection_membership();
+	pop @{ $data->{'membership'}->{'sequence_1'} };
+	ok( !$plugin->_get_isolate_site_members($resource), 'Membership inconsistent with occurrence weight rejected' );
+	$data->{'membership'} = make_isolate_inspection_membership();
+	delete $data->{'membership'}->{'sequence_1'}->[0]->{'isolate_id'};
+	ok( !$plugin->_get_isolate_site_members($resource), 'Missing isolate provenance rejected' );
+};
+subtest 'Isolate residue without matching sequences' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	$plugin->{'cgi'}->param( pos     => 1 );
+	$plugin->{'cgi'}->param( residue => 'T' );
+	my $result = $plugin->_get_isolate_site_members($resource);
+	is( $result->{'status'},           'ok', 'Empty membership is valid' );
+	is( $result->{'total'},            0,    'No matching isolates' );
+	is( $result->{'occurrence_count'}, 0,    'No matching occurrences' );
+	is_deeply( $result->{'ids'}, [], 'Empty identifier list' );
+};
+subtest 'Invalid isolate membership parameters rejected' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q     = $plugin->{'cgi'};
+	my @cases = (
+		{ pos             => 0 },
+		{ pos             => 5 },
+		{ residue         => 'AA' },
+		{ offset          => -1 },
+		{ limit           => 0 },
+		{ membership_type => 'invalid' }
+	);
+	foreach my $case (@cases) {
+		$q->param( pos             => 1 );
+		$q->param( residue         => 'A' );
+		$q->param( offset          => 0 );
+		$q->param( limit           => 50 );
+		$q->param( membership_type => 'isolates' );
+		foreach my $key ( keys %$case ) {
+			$q->param( $key => $case->{$key} );
+		}
+		ok( !$plugin->_get_isolate_site_members($resource), 'Invalid membership request rejected' );
+	}
+};
+subtest 'Unsupported isolate inspection operations rejected' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	foreach my $function (
+		qw(proteinMembers sequenceWindow siteProfiles
+		siteProfileMembers matchingAlleles)
+	  )
+	{
+		my $json = q();
+		{
+			no warnings 'redefine';
+			local *BIGSdb::Plugins::LocusExplorer::_get_inspection_resource = sub {
+				return $resource;
+			};
+			open( my $fh, '>', \$json ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_sequence_inspection($function);
+		}
+		my $response = decode_json($json);
+		is( $response->{'status'}, 'unavailable', "$function remains unavailable for isolate datasets" );
+	}
+};
+subtest 'Isolate Variation exposes authorised inspection resource' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $sites  = get_site_stats(
+		[
+			{ id => 'sequence_1', sequence => 'AAAA', weight => 9 },
+			{ id => 'sequence_2', sequence => 'GAAA', weight => 1 }
+		],
+		{ data_type => 'DNA' }
+	);
+	my $data = $plugin->_get_variation_landscape_data(
+		'test_locus',
+		$sites,
+		{
+			data_type       => 'DNA',
+			isolate_dataset => 1,
+			weighting       => 'occurrences',
+			job_id          => 'BIGSdb_67890'
+		}
+	);
+	ok( $data->{'inspection_enabled'}, 'Inspection enabled' );
+	is( $data->{'resource'}->{'job_id'},       'BIGSdb_67890',      'Alignment resource exposed' );
+	is( $data->{'resource'}->{'dataset_type'}, 'isolate_sequences', 'Isolate dataset identified' );
+	ok( !exists $data->{'resource'}->{'acquisition_job_id'}, 'Acquisition resource resolved server-side' );
+};
+subtest 'Isolate membership panel exposes only supported controls' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $html   = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_isolate_membership_panel;
+	}
+	like( $html, qr/variation_site_inspection/x,       'Inspection panel rendered' );
+	like( $html, qr/variation_membership_type/x,       'Membership selector rendered' );
+	like( $html, qr/value="isolates"/x,                'Isolate display option' );
+	like( $html, qr/value="alleles"/x,                 'Allele display option' );
+	like( $html, qr/variation_inspection_navigation/x, 'Pagination available' );
+	like( $html, qr/variation_inspection_copy/x,       'Displayed ID copy available' );
+	foreach my $class (
+		qw(variation_copy_all variation_analyse_alleles
+		variation_inspection_sequences variation_inspection_profiles
+		variation_site_link)
+	  )
+	{
+		unlike( $html, qr/\Q$class\E/x, "$class not rendered" );
+	}
+};
 done_testing;
