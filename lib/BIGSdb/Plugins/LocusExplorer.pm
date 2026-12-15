@@ -453,9 +453,8 @@ sub _get_isolate_window_selection {
 		return if defined $pos || defined $residue;
 		return if !defined $mode;
 		my %allowed = (
-			alleles   => 1,
-			sequences => $resource->{'operation'} eq 'align',
-			proteins  => $resource->{'operation'} eq 'translate'
+			alleles  => 1,
+			proteins => $resource->{'operation'} eq 'translate'
 		);
 		return if !$allowed{$mode};
 		my $ids = $self->_get_sequence_selection_ids($list);
@@ -2115,13 +2114,10 @@ sub _print_sequence_explorer {
 	say q(<option value="all">All sequences</option>);
 	say q(<option value="site" disabled>Selected residue group</option>);
 	say q(<option value="alleles">Selected allele identifiers</option>);
-
-	if ( $options->{'isolate_dataset'} && $options->{'operation'} eq 'align' ) {
-		say q(<option value="sequences">Selected sequence groups</option>);
-	}
 	say q(<option value="proteins" hidden>Selected protein groups</option>);
 	say q(</select></label>);
 	say q(<label>Window <select class="sequence_width">);
+
 	foreach my $width (qw(25 50 100 200)) {
 		my $selected = $width == 50 ? ' selected' : q();
 		say qq(<option value="$width"$selected>$width positions</option>);
@@ -2146,9 +2142,13 @@ sub _print_sequence_explorer {
 	$self->_print_sequence_protein_members($options);
 
 	if ( $options->{'isolate_dataset'} ) {
-		say q(<p class="comment">Each row represents a distinct sequence group. )
+		my $unit =
+		  $options->{'operation'} eq 'translate'
+		  ? 'protein'
+		  : 'allele';
+		say qq(<p class="comment">Each row represents a distinct $unit. )
 		  . q(The number in parentheses is the number of allele designation occurrences. )
-		  . q(Select a group identifier to inspect its membership.</p>);
+		  . q(Select an identifier to inspect its membership.</p>);
 	}
 	say q(<p class="comment">Consensus is calculated from the complete alignment, )
 	  . q(not just the displayed sequences. All coordinates are alignment positions.</p>);
@@ -4899,6 +4899,20 @@ sub _get_inspection_window_records {
 	return $self->_get_records_at_site( $resource->{'records'}, $site );
 }
 
+sub _get_sequence_group_allele_ids {
+	my ( $self, $record, $membership ) = @_;
+	my $members = $membership->{ $record->{'id'} };
+	return if ref $members ne 'ARRAY' || !@$members;
+	my %ids;
+	foreach my $member (@$members) {
+		return if ref $member ne 'HASH';
+		my $id = $member->{'allele_id'};
+		return if !defined $id || ref $id;
+		$ids{$id} = 1;
+	}
+	return [ sort keys %ids ];
+}
+
 sub _get_sequence_window {
 	my ( $self, $resource ) = @_;
 	my $window = $self->_get_inspection_window($resource);
@@ -4914,8 +4928,13 @@ sub _get_sequence_window {
 	my $records = $selection->{'records'};
 	return if !defined $records;
 	my $page = $self->_paginate_inspection_records( $records, $pagination );
-	my @fragments;
+	my $membership;
 
+	if ( $isolate_dataset && $resource->{'operation'} eq 'align' ) {
+		$membership = $self->_get_isolate_alignment_membership($resource);
+		return if !$membership;
+	}
+	my @fragments;
 	foreach my $record (@$page) {
 		my $fragment = {
 			id       => "$record->{'id'}",
@@ -4926,6 +4945,10 @@ sub _get_sequence_window {
 			if ( $resource->{'operation'} eq 'translate' ) {
 				$fragment->{'sequence_count'} =
 				  scalar @{ $record->{'allele_ids'} };
+			} else {
+				my $ids = $self->_get_sequence_group_allele_ids( $record, $membership );
+				return if !$ids;
+				$fragment->{'allele_ids'} = $ids;
 			}
 		} elsif ( $resource->{'operation'} eq 'translate' ) {
 			$fragment->{'allele_count'} =

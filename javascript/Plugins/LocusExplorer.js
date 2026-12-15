@@ -1329,11 +1329,9 @@ var BIGSdbLocusExplorer = (function() {
         };
     };
 
-    Landscape.prototype.isCustomSequenceMode = function(mode) {
-        return mode === 'alleles' ||
-            mode === 'proteins' ||
-            mode === 'sequences';
-    };
+	Landscape.prototype.isCustomSequenceMode = function(mode) {
+	    return mode === 'alleles' || mode === 'proteins';
+	};
 
     Landscape.prototype.updateSequenceFilterControl = function() {
         const $filter = this.$root.find('.sequence_filter');
@@ -2593,13 +2591,17 @@ var BIGSdbLocusExplorer = (function() {
         }).appendTo($row);
 
         if (result.dataset_type === 'isolate_sequences') {
+            const label = result.operation === 'translate'
+                ? record.id
+                : record.allele_ids.join(', ');
+
             $('<button>', {
                 type: 'button',
                 class: 'sequence_record_id le_record_link',
                 title: 'View isolate and allele membership for ' +
-                    record.id
-            }).text(record.id).on('click', function() {
-                self.showIsolateGroupMembership(record.id);
+                    label
+            }).text(label).on('click', function() {
+                self.showIsolateGroupMembership(record.id, 0, label);
             }).appendTo($identifier);
         } else if (result.operation === 'translate') {
             $('<button>', {
@@ -3720,7 +3722,7 @@ var BIGSdbLocusExplorer = (function() {
     };
 
     Landscape.prototype.showIsolateGroupMembership = function(
-        groupId, offset = 0
+        groupId, offset = 0, label = null
     ) {
         const self = this;
 
@@ -3737,6 +3739,13 @@ var BIGSdbLocusExplorer = (function() {
         const $panel = this.$root.find(
             '.sequence_protein_members'
         );
+        const displayLabel = label ||
+            ($panel.data('groupId') === groupId
+                ? $panel.data('groupLabel')
+                : null) ||
+            groupId;
+
+        $panel.data('groupLabel', displayLabel);
 
         const $status = $panel.find('.sequence_protein_status');
         const $members = $panel.find('.sequence_protein_ids');
@@ -3760,7 +3769,7 @@ var BIGSdbLocusExplorer = (function() {
             .prop('hidden', false);
 
         $panel.find('.sequence_protein_heading')
-            .text(groupId + ' — membership');
+            .text(displayLabel + ' — membership');
 
         if (!sameGroup) {
             $members.empty();
