@@ -402,6 +402,71 @@ sub _get_allele_info_link {
 	return qq(<a href="$url" target="_blank" rel="noopener noreferrer">$label</a>);
 }
 
+sub _get_isolate_selected_sequence_records {
+	my ( $self, $resource, $mode, $ids ) = @_;
+	if ( $mode ne 'alleles' ) {
+		my @matching = grep { $ids->{ $_->{'id'} } } @{ $resource->{'records'} };
+		my %missing  = %$ids;
+		delete $missing{ $_->{'id'} } foreach @matching;
+		return {
+			records     => \@matching,
+			missing_ids => [ sort keys %missing ]
+		};
+	}
+	my $membership = $self->_get_isolate_alignment_membership($resource);
+	return if !$membership;
+	my @matching;
+	my %missing = %$ids;
+	foreach my $record ( @{ $resource->{'records'} } ) {
+		my $sequence_ids = $self->_get_membership_sequence_ids( $record, $resource->{'operation'} );
+		return if !$sequence_ids;
+		my $matched = 0;
+		foreach my $sequence_id (@$sequence_ids) {
+			my $members = $membership->{$sequence_id};
+			return if ref $members ne 'ARRAY' || !@$members;
+			foreach my $member (@$members) {
+				return if ref $member ne 'HASH';
+				my $allele_id = $member->{'allele_id'};
+				return if !defined $allele_id || ref $allele_id;
+				if ( $ids->{$allele_id} ) {
+					$matched = 1;
+					delete $missing{$allele_id};
+				}
+			}
+		}
+		push @matching, $record if $matched;
+	}
+	return {
+		records     => \@matching,
+		missing_ids => [ sort keys %missing ]
+	};
+}
+
+sub _get_isolate_window_selection {
+	my ( $self, $resource ) = @_;
+	my $q       = $self->{'cgi'};
+	my $mode    = $q->param('selection_mode');
+	my $list    = $q->param('sequence_ids');
+	my $pos     = $q->param('pos');
+	my $residue = $q->param('residue');
+	if ( defined $mode || defined $list ) {
+		return if defined $pos || defined $residue;
+		return if !defined $mode;
+		my %allowed = (
+			alleles   => 1,
+			sequences => $resource->{'operation'} eq 'align',
+			proteins  => $resource->{'operation'} eq 'translate'
+		);
+		return if !$allowed{$mode};
+		my $ids = $self->_get_sequence_selection_ids($list);
+		return if !$ids;
+		return $self->_get_isolate_selected_sequence_records( $resource, $mode, $ids );
+	}
+	my $records = $self->_get_inspection_window_records($resource);
+	return if !defined $records;
+	return { records => $records };
+}
+
 sub _get_selected_sequence_records {
 	my ( $self, $resource, $mode, $ids ) = @_;
 	my @matching;
@@ -2021,6 +2086,13 @@ sub _print_variation_landscape {
 		$self->_print_sequence_explorer($length);
 		$self->_print_site_membership_panel;
 	} elsif ( $data->{'inspection_enabled'} ) {
+		$self->_print_sequence_explorer(
+			$length,
+			{
+				isolate_dataset => 1,
+				operation       => $data->{'operation'}
+			}
+		);
 		$self->_print_isolate_membership_panel;
 	}
 	$self->_print_region_finder( $length, $options->{'data_type'} );
@@ -2030,7 +2102,8 @@ sub _print_variation_landscape {
 }
 
 sub _print_sequence_explorer {
-	my ( $self, $length ) = @_;
+	my ( $self, $length, $options ) = @_;
+	$options //= {};
 	say q(<details class="variation_sequence_explorer le_details" hidden>);
 	say q(<summary>);
 	say q(<span class="fas fa-align-left" aria-hidden="true"></span>);
@@ -2042,10 +2115,13 @@ sub _print_sequence_explorer {
 	say q(<option value="all">All sequences</option>);
 	say q(<option value="site" disabled>Selected residue group</option>);
 	say q(<option value="alleles">Selected allele identifiers</option>);
+
+	if ( $options->{'isolate_dataset'} && $options->{'operation'} eq 'align' ) {
+		say q(<option value="sequences">Selected sequence groups</option>);
+	}
 	say q(<option value="proteins" hidden>Selected protein groups</option>);
 	say q(</select></label>);
 	say q(<label>Window <select class="sequence_width">);
-
 	foreach my $width (qw(25 50 100 200)) {
 		my $selected = $width == 50 ? ' selected' : q();
 		say qq(<option value="$width"$selected>$width positions</option>);
@@ -2067,7 +2143,13 @@ sub _print_sequence_explorer {
 	say q(<p class="sequence_status" role="status"></p>);
 	say q(<div class="sequence_alignment_view" tabindex="0" ) . q(aria-label="Scrollable sequence alignment"></div>);
 	say q(<div class="sequence_row_navigation"></div>);
-	$self->_print_sequence_protein_members;
+	$self->_print_sequence_protein_members($options);
+
+	if ( $options->{'isolate_dataset'} ) {
+		say q(<p class="comment">Each row represents a distinct sequence group. )
+		  . q(The number in parentheses is the number of allele designation occurrences. )
+		  . q(Select a group identifier to inspect its membership.</p>);
+	}
 	say q(<p class="comment">Consensus is calculated from the complete alignment, )
 	  . q(not just the displayed sequences. All coordinates are alignment positions.</p>);
 	say q(</div></details>);
@@ -2075,15 +2157,28 @@ sub _print_sequence_explorer {
 }
 
 sub _print_sequence_protein_members {
-	my ($self) = @_;
+	my ( $self, $options ) = @_;
+	$options //= {};
+	my $description =
+	  $options->{'isolate_dataset'}
+	  ? 'sequence group membership'
+	  : 'protein membership';
 	say q(<section class="sequence_protein_members" hidden>);
 	say q(<div class="le_action_bar">);
 	say q(<h4 class="sequence_protein_heading"></h4>);
 	say q(<button type="button" class="button le_button le_icon_button sequence_protein_close" )
-	  . q(aria-label="Close protein membership">)
+	  . qq(aria-label="Close $description">)
 	  . q(<span class="fas fa-times" aria-hidden="true"></span></button>);
 	say q(</div>);
 	say q(<p class="sequence_protein_status" role="status"></p>);
+
+	if ( $options->{'isolate_dataset'} ) {
+		say q(<div class="locus_variation_controls">);
+		say q(<label>Display <select class="sequence_membership_type">);
+		say q(<option value="isolates">Matching isolates</option>);
+		say q(<option value="alleles">Matching alleles</option>);
+		say q(</select></label></div>);
+	}
 	say q(<div class="sequence_protein_actions"></div>);
 	say q(<div class="sequence_protein_ids"></div>);
 	say q(<div class="sequence_protein_navigation"></div>);
@@ -2356,6 +2451,9 @@ sub _print_isolate_membership_panel {
 	say q(<button type="button" class="button le_button variation_copy_all_members" disabled>)
 	  . q(<span class="fas fa-copy" aria-hidden="true"></span> )
 	  . q(<span class="variation_copy_all_label">Copy all matching isolate IDs</span></button>);
+	say q(<button type="button" class="button le_button variation_inspection_sequences" disabled>)
+	  . q(<span class="fas fa-align-left" aria-hidden="true"></span> )
+	  . q(View matching sequences</button>);
 	say q(</div>);
 	say q(<p class="variation_copy_status" role="status"></p>);
 	say q(</div></details>);
@@ -4629,7 +4727,7 @@ sub _get_job_alignment_resource {
 sub _is_inspection_function {
 	my ( $self, $function ) = @_;
 	return scalar grep { $_ eq $function } qw(siteMembers proteinMembers sequenceWindow siteProfiles
-	  siteProfileMembers matchingAlleles matchingMembers);
+	  siteProfileMembers matchingAlleles matchingMembers groupMembers);
 }
 
 sub _sequence_inspection {
@@ -4647,7 +4745,9 @@ sub _sequence_inspection {
 	if ( ( $resource->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
 		my %handlers = (
 			siteMembers     => sub { $self->_get_isolate_site_members($resource) },
-			matchingMembers => sub { $self->_get_all_isolate_site_members($resource) }
+			matchingMembers => sub { $self->_get_all_isolate_site_members($resource) },
+			sequenceWindow  => sub { $self->_get_sequence_window($resource) },
+			groupMembers    => sub { $self->_get_isolate_group_members($resource) }
 		);
 		my $handler  = $handlers{$function};
 		my $response = $handler ? $handler->() : undef;
@@ -4805,7 +4905,13 @@ sub _get_sequence_window {
 	return if !$window;
 	my $pagination = $self->_get_inspection_pagination( DEFAULT_SEQUENCE_ROWS, MAX_SEQUENCE_ROWS );
 	return if !$pagination;
-	my $records = $self->_get_inspection_window_records($resource);
+	my $isolate_dataset = ( $resource->{'dataset_type'} // q() ) eq 'isolate_sequences';
+	my $selection =
+		$isolate_dataset
+	  ? $self->_get_isolate_window_selection($resource)
+	  : { records => scalar $self->_get_inspection_window_records($resource) };
+	return if !$selection;
+	my $records = $selection->{'records'};
 	return if !defined $records;
 	my $page = $self->_paginate_inspection_records( $records, $pagination );
 	my @fragments;
@@ -4815,7 +4921,13 @@ sub _get_sequence_window {
 			id       => "$record->{'id'}",
 			sequence => substr( $record->{'sequence'}, $window->{'start'} - 1, $window->{'width'} )
 		};
-		if ( $resource->{'operation'} eq 'translate' ) {
+		if ($isolate_dataset) {
+			$fragment->{'weight'} = $record->{'weight'} // 1;
+			if ( $resource->{'operation'} eq 'translate' ) {
+				$fragment->{'sequence_count'} =
+				  scalar @{ $record->{'allele_ids'} };
+			}
+		} elsif ( $resource->{'operation'} eq 'translate' ) {
 			$fragment->{'allele_count'} =
 			  scalar @{ $record->{'allele_ids'} };
 		}
@@ -4831,7 +4943,12 @@ sub _get_sequence_window {
 		records => \@fragments
 	};
 	my $mode = $self->{'cgi'}->param('selection_mode');
-	if ( defined $mode ) {
+	if ($isolate_dataset) {
+		$response->{'dataset_type'} = 'isolate_sequences';
+		if ( defined $mode ) {
+			$response->{'missing_ids'} = $selection->{'missing_ids'};
+		}
+	} elsif ( defined $mode ) {
 		my $ids = $self->_get_sequence_selection_ids( scalar $self->{'cgi'}->param('sequence_ids') );
 		$response->{'missing_ids'} =
 		  $self->_get_missing_sequence_ids( $records, $mode, $resource->{'operation'}, $ids );
@@ -4946,9 +5063,42 @@ sub _get_isolate_site_membership {
 	return if $operation ne 'align' && $operation ne 'translate';
 	my $site = $self->_get_inspection_site($resource);
 	return if !$site;
-	my $type = $self->_get_isolate_membership_type;
+	my $matching = $self->_get_records_at_site( $resource->{'records'}, $site );
+	my $result   = $self->_get_isolate_membership_response( $resource, $matching );
+	return if !$result;
+	$result->{'position'} = $site->{'position'};
+	$result->{'residue'}  = $site->{'residue'};
+	return $result;
+}
+
+sub _get_isolate_group_membership {
+	my ( $self, $resource ) = @_;
+	my $group_id = $self->{'cgi'}->param('group_id');
+	return if !defined $group_id;
+	return if length $group_id > 100;
+	my @matching = grep { $_->{'id'} eq $group_id } @{ $resource->{'records'} };
+	return if @matching != 1;
+	my $result = $self->_get_isolate_membership_response( $resource, \@matching );
+	return if !$result;
+	$result->{'group_id'} = $group_id;
+	return $result;
+}
+
+sub _get_isolate_group_members {
+	my ( $self, $resource ) = @_;
+	my $pagination = $self->_get_inspection_pagination( DEFAULT_INSPECTION_LIMIT, MAX_INSPECTION_LIMIT );
+	return if !$pagination;
+	my $result = $self->_get_isolate_group_membership($resource);
+	return if !$result;
+	$result->{'ids'} = $self->_paginate_inspection_records( $result->{'ids'}, $pagination );
+	return { %$result, %$pagination };
+}
+
+sub _get_isolate_membership_response {
+	my ( $self, $resource, $matching ) = @_;
+	my $operation = $resource->{'operation'};
+	my $type      = $self->_get_isolate_membership_type;
 	return if !$type;
-	my $matching   = $self->_get_records_at_site( $resource->{'records'}, $site );
 	my $membership = $self->_get_isolate_alignment_membership($resource);
 	return if !$membership;
 	my $members = $self->_get_matching_isolate_membership( $matching, $membership, $operation );
@@ -4961,8 +5111,6 @@ sub _get_isolate_site_membership {
 		status           => 'ok',
 		dataset_type     => 'isolate_sequences',
 		operation        => $operation,
-		position         => $site->{'position'},
-		residue          => $site->{'residue'},
 		membership_type  => $type,
 		isolate_count    => scalar @{ $members->{'isolate_ids'} },
 		allele_count     => scalar @{ $members->{'allele_ids'} },

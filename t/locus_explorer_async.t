@@ -2378,7 +2378,7 @@ subtest 'Isolate variation landscape renders supported controls' => sub {
 	{
 		like( $html, qr/\Q$class\E/x, "$class rendered" );
 	}
-	unlike( $html, qr/variation_sequence_explorer/x, 'Sequence Explorer not rendered' );
+	unlike( $html, qr/variation_sequence_explorer/x, 'Sequence Explorer not rendered without inspection resource' );
 	unlike( $html, qr/variation_inspection_copy/x,   'Membership copy control not rendered' );
 	like( $html, qr/weighted\ by\ allele\ designation\ occurrences/x, 'Weighting description displayed' );
 	my ($json) = $html =~ m{<script\ type="application/json"\ class="variation_data">(.*?)</script>}sx;
@@ -2413,7 +2413,11 @@ subtest 'Peptide isolate variation landscape' => sub {
 	}
 	like( $html, qr/value="stop_proportion"/x, 'Stop proportion metric available' );
 	like( $html, qr/variation_region_finder/x, 'Peptide region finder available' );
-	unlike( $html, qr/variation_sequence_explorer/x, 'Peptide Sequence Explorer remains disabled' );
+	unlike(
+		$html,
+		qr/variation_sequence_explorer/x,
+		'Peptide Sequence Explorer not rendered without inspection resource'
+	);
 };
 subtest 'Sequence definition landscape retains inspection resource' => sub {
 	my $plugin = make_plugin();
@@ -3177,11 +3181,7 @@ subtest 'Invalid isolate membership parameters rejected' => sub {
 subtest 'Unsupported isolate inspection operations rejected' => sub {
 	my $plugin   = make_versioned_isolate_plugin();
 	my $resource = make_isolate_inspection_resource();
-	foreach my $function (
-		qw(proteinMembers sequenceWindow siteProfiles
-		siteProfileMembers matchingAlleles)
-	  )
-	{
+	foreach my $function (qw(proteinMembers siteProfiles siteProfileMembers matchingAlleles)) {
 		my $json = q();
 		{
 			no warnings 'redefine';
@@ -3234,31 +3234,21 @@ subtest 'Isolate membership panel exposes only supported controls' => sub {
 	like( $html, qr/value="alleles"/x,                 'Allele display option' );
 	like( $html, qr/variation_inspection_navigation/x, 'Pagination available' );
 	like( $html, qr/variation_inspection_copy/x,       'Displayed ID copy available' );
-	like(
-	$html,
-	qr/variation_copy_all_members/x,
-	'Complete membership copying available'
-);
-	foreach my $class (
-	qw(variation_copy_all variation_analyse_alleles
-	  variation_inspection_sequences variation_inspection_profiles
-	  variation_site_link)
-  )
-{
-	unlike(
-		$html,
-		qr/class="[^"]*\b\Q$class\E\b[^"]*"/x,
-		"$class not rendered"
-	);
-}
+	like( $html, qr/variation_copy_all_members/x,      'Complete membership copying available' );
+	like( $html, qr/variation_inspection_sequences/x,  'View matching sequences action available' );
+
+	foreach
+	  my $class (qw(variation_copy_all variation_analyse_alleles variation_inspection_profiles variation_site_link))
+	{
+		unlike( $html, qr/class="[^"]*\b\Q$class\E\b[^"]*"/x, "$class not rendered" );
+	}
 };
+
 sub make_isolate_translation_inspection_resource {
 	my $resource = make_isolate_inspection_resource();
-
 	$resource->{'operation'} = 'translate';
 	$resource->{'data_type'} = 'peptide';
-
-	$resource->{'records'} = [
+	$resource->{'records'}   = [
 		{
 			id         => 'protein_1',
 			sequence   => 'MKA',
@@ -3272,37 +3262,18 @@ sub make_isolate_translation_inspection_resource {
 			allele_ids => ['sequence_3']
 		}
 	];
-
 	return $resource;
 }
 subtest 'Translated isolate membership resolves nucleotide provenance' => sub {
 	my $plugin     = make_versioned_isolate_plugin();
 	my $resource   = make_isolate_translation_inspection_resource();
 	my $membership = make_isolate_inspection_membership();
-
-	my $matching = $plugin->_get_records_at_site(
-		$resource->{'records'},
-		{ position => 2, residue => 'K' }
-	);
-
-	my $members = $plugin->_get_matching_isolate_membership(
-		$matching, $membership, 'translate'
-	);
-
+	my $matching   = $plugin->_get_records_at_site( $resource->{'records'}, { position => 2, residue => 'K' } );
+	my $members    = $plugin->_get_matching_isolate_membership( $matching, $membership, 'translate' );
 	ok( $members, 'Translated membership resolved' );
-
-	is_deeply(
-		$members->{'isolate_ids'},
-		[ 1, 2, 3, 4 ],
-		'Matching isolates deduplicated across nucleotide sequences'
-	);
-
-	is_deeply(
-		$members->{'allele_ids'},
-		[ '1', '2', '3' ],
-		'Actual allele identifiers resolved'
-	);
-
+	is_deeply( $members->{'isolate_ids'}, [ 1, 2, 3, 4 ],
+		'Matching isolates deduplicated across nucleotide sequences' );
+	is_deeply( $members->{'allele_ids'}, [ '1', '2', '3' ], 'Actual allele identifiers resolved' );
 	is( $members->{'occurrence_count'}, 5, 'Five allele occurrences' );
 	is( $members->{'sequence_count'},   2, 'Two nucleotide sequences' );
 	is( $members->{'protein_count'},    1, 'One protein' );
@@ -3310,68 +3281,49 @@ subtest 'Translated isolate membership resolves nucleotide provenance' => sub {
 subtest 'Translated isolate membership pagination' => sub {
 	my $plugin   = make_versioned_isolate_plugin();
 	my $resource = make_isolate_translation_inspection_resource();
-
 	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
 	  make_isolate_inspection_membership();
-
 	my $q = $plugin->{'cgi'};
 	$q->param( pos             => 2 );
 	$q->param( residue         => 'K' );
 	$q->param( membership_type => 'isolates' );
 	$q->param( limit           => 2 );
 	$q->param( offset          => 0 );
-
 	my $first = $plugin->_get_isolate_site_members($resource);
-
-	is( $first->{'operation'},     'translate', 'Translation operation retained' );
-	is( $first->{'protein_count'}, 1,           'Protein count retained' );
-	is( $first->{'sequence_count'}, 2,          'Nucleotide sequence count retained' );
-	is( $first->{'total'},         4,           'Four matching isolates' );
-
+	is( $first->{'operation'},      'translate', 'Translation operation retained' );
+	is( $first->{'protein_count'},  1,           'Protein count retained' );
+	is( $first->{'sequence_count'}, 2,           'Nucleotide sequence count retained' );
+	is( $first->{'total'},          4,           'Four matching isolates' );
 	is_deeply( $first->{'ids'}, [ 1, 2 ], 'First isolate page' );
-
 	$q->param( offset => 2 );
 	my $second = $plugin->_get_isolate_site_members($resource);
-
 	is_deeply( $second->{'ids'}, [ 3, 4 ], 'Second isolate page' );
-
 	$q->param( membership_type => 'alleles' );
 	$q->param( offset          => 0 );
-
 	my $alleles = $plugin->_get_isolate_site_members($resource);
-
 	is( $alleles->{'total'}, 3, 'Three distinct alleles' );
 	is_deeply( $alleles->{'ids'}, [ '1', '2' ], 'Allele membership paginated' );
 };
 subtest 'Translated membership independent of weighting' => sub {
 	my $plugin   = make_versioned_isolate_plugin();
 	my $resource = make_isolate_translation_inspection_resource();
-
 	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
 	  make_isolate_inspection_membership();
-
 	my $q = $plugin->{'cgi'};
 	$q->param( pos       => 2 );
 	$q->param( residue   => 'K' );
 	$q->param( weighting => 'occurrences' );
-
 	my $expected = $plugin->_get_isolate_site_members($resource);
 
 	foreach my $weighting (qw(distinct_sequences distinct_proteins)) {
 		$q->param( weighting => $weighting );
-
-		is_deeply(
-			$plugin->_get_isolate_site_members($resource),
-			$expected,
-			"Membership unchanged for $weighting"
-		);
+		is_deeply( $plugin->_get_isolate_site_members($resource), $expected, "Membership unchanged for $weighting" );
 	}
 };
 subtest 'Invalid translated membership rejected' => sub {
 	my $plugin     = make_versioned_isolate_plugin();
 	my $membership = make_isolate_inspection_membership();
-
-	my @cases = (
+	my @cases      = (
 		{
 			id       => 'protein_1',
 			sequence => 'MKA',
@@ -3396,21 +3348,15 @@ subtest 'Invalid translated membership rejected' => sub {
 			allele_ids => [qw(sequence_1 sequence_1)]
 		}
 	);
-
 	foreach my $record (@cases) {
-		ok(
-			!$plugin->_get_matching_isolate_membership(
-				[$record], $membership, 'translate'
-			),
-			'Inconsistent protein provenance rejected'
-		);
+		ok( !$plugin->_get_matching_isolate_membership( [$record], $membership, 'translate' ),
+			'Inconsistent protein provenance rejected' );
 	}
 };
 subtest 'Duplicate nucleotide sequence across proteins rejected' => sub {
 	my $plugin     = make_versioned_isolate_plugin();
 	my $membership = make_isolate_inspection_membership();
-
-	my $records = [
+	my $records    = [
 		{
 			id         => 'protein_1',
 			sequence   => 'MKA',
@@ -3424,89 +3370,49 @@ subtest 'Duplicate nucleotide sequence across proteins rejected' => sub {
 			allele_ids => ['sequence_1']
 		}
 	];
-
-	ok(
-		!$plugin->_get_matching_isolate_membership(
-			$records, $membership, 'translate'
-		),
-		'Duplicate nucleotide provenance rejected'
-	);
+	ok( !$plugin->_get_matching_isolate_membership( $records, $membership, 'translate' ),
+		'Duplicate nucleotide provenance rejected' );
 };
 subtest 'Complete isolate membership ignores pagination' => sub {
 	my $plugin   = make_versioned_isolate_plugin();
 	my $resource = make_isolate_inspection_resource();
-
 	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
 	  make_isolate_inspection_membership();
-
 	my $q = $plugin->{'cgi'};
 	$q->param( pos             => 1 );
 	$q->param( residue         => 'A' );
 	$q->param( membership_type => 'isolates' );
 	$q->param( offset          => 2 );
 	$q->param( limit           => 1 );
-
 	my $page = $plugin->_get_isolate_site_members($resource);
-
 	is_deeply( $page->{'ids'}, [3], 'Ordinary response paginated' );
-
 	my $all = $plugin->_get_all_isolate_site_members($resource);
-
-	is_deeply(
-		$all->{'ids'},
-		[ 1, 2, 3, 4 ],
-		'Complete matching isolate set returned'
-	);
-
+	is_deeply( $all->{'ids'}, [ 1, 2, 3, 4 ], 'Complete matching isolate set returned' );
 	is( $all->{'total'}, 4, 'Complete isolate count' );
 	ok( !exists $all->{'offset'}, 'No pagination offset' );
 	ok( !exists $all->{'limit'},  'No pagination limit' );
-
 	$q->param( membership_type => 'alleles' );
-
 	$all = $plugin->_get_all_isolate_site_members($resource);
-
-	is_deeply(
-		$all->{'ids'},
-		[ '1', '2', '3' ],
-		'Complete matching allele set returned'
-	);
+	is_deeply( $all->{'ids'}, [ '1', '2', '3' ], 'Complete matching allele set returned' );
 };
 subtest 'Complete translated isolate membership' => sub {
 	my $plugin   = make_versioned_isolate_plugin();
 	my $resource = make_isolate_translation_inspection_resource();
-
 	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
 	  make_isolate_inspection_membership();
-
 	my $q = $plugin->{'cgi'};
 	$q->param( pos             => 2 );
 	$q->param( residue         => 'K' );
 	$q->param( membership_type => 'isolates' );
-
 	my $all = $plugin->_get_all_isolate_site_members($resource);
-
-	is_deeply(
-		$all->{'ids'},
-		[ 1, 2, 3, 4 ],
-		'All isolates encoding matching proteins returned'
-	);
-
+	is_deeply( $all->{'ids'}, [ 1, 2, 3, 4 ], 'All isolates encoding matching proteins returned' );
 	is( $all->{'protein_count'}, 1, 'Protein count retained' );
-
 	$q->param( membership_type => 'alleles' );
-
 	$all = $plugin->_get_all_isolate_site_members($resource);
-
-	is_deeply(
-		$all->{'ids'},
-		[ '1', '2', '3' ],
-		'All alleles encoding matching proteins returned'
-	);
+	is_deeply( $all->{'ids'}, [ '1', '2', '3' ], 'All alleles encoding matching proteins returned' );
 };
 subtest 'Large complete isolate membership set' => sub {
-	my $plugin = make_versioned_isolate_plugin();
-
+	my $plugin   = make_versioned_isolate_plugin();
 	my $resource = {
 		dataset_type       => 'isolate_sequences',
 		operation          => 'align',
@@ -3520,75 +3426,47 @@ subtest 'Large complete isolate membership set' => sub {
 			}
 		]
 	};
-
-	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} = {
-		sequence_1 => [
-			map {
-				{
-					isolate_id => $_,
-					allele_id  => '1'
-				}
-			} 1 .. 100_000
-		]
-	};
-
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  { sequence_1 => [ map { { isolate_id => $_, allele_id => '1' } } 1 .. 100_000 ] };
 	my $q = $plugin->{'cgi'};
 	$q->param( pos             => 1 );
 	$q->param( residue         => 'A' );
 	$q->param( membership_type => 'isolates' );
 	$q->param( limit           => 50 );
-
 	my $page = $plugin->_get_isolate_site_members($resource);
-
 	is( scalar @{ $page->{'ids'} }, 50, 'Ordinary response remains paginated' );
-
 	my $all = $plugin->_get_all_isolate_site_members($resource);
-
-	is( $all->{'total'}, 100_000, 'Complete membership count' );
+	is( $all->{'total'},           100_000, 'Complete membership count' );
 	is( scalar @{ $all->{'ids'} }, 100_000, 'No truncation of complete set' );
-	is( $all->{'ids'}->[0], 1, 'First isolate identifier' );
-	is( $all->{'ids'}->[-1], 100_000, 'Final isolate identifier' );
+	is( $all->{'ids'}->[0],        1,       'First isolate identifier' );
+	is( $all->{'ids'}->[-1],       100_000, 'Final isolate identifier' );
 };
 subtest 'Complete membership requires authorised alignment' => sub {
 	my $plugin = make_versioned_isolate_plugin();
-	my $json = q();
-
+	my $json   = q();
 	{
 		no warnings 'redefine';
-
 		local *BIGSdb::Plugins::LocusExplorer::_get_inspection_resource = sub {
 			return;
 		};
-
 		local *BIGSdb::Plugins::LocusExplorer::_get_all_isolate_site_members = sub {
 			die 'Unauthorised membership must not be retrieved';
 		};
-
 		open( my $fh, '>', \$json ) or die $!;
 		local *STDOUT = $fh;
-
 		$plugin->_sequence_inspection('matchingMembers');
 	}
-
 	my $response = decode_json($json);
-
-	is(
-		$response->{'status'},
-		'unavailable',
-		'Unauthorised complete membership rejected'
-	);
+	is( $response->{'status'}, 'unavailable', 'Unauthorised complete membership rejected' );
 };
 subtest 'Translated isolate landscape enables membership inspection' => sub {
 	my $plugin = make_versioned_isolate_plugin();
-
-	my $sites = get_site_stats(
+	my $sites  = get_site_stats(
 		[
-			{ id => 'protein_1', sequence => 'MKA', weight => 5 },
-			{ id => 'protein_2', sequence => 'MGA', weight => 1 }
+			{ id => 'protein_1', sequence => 'MKA', weight => 5 }, { id => 'protein_2', sequence => 'MGA', weight => 1 }
 		],
 		{ data_type => 'peptide' }
 	);
-
 	my $data = $plugin->_get_variation_landscape_data(
 		'test_locus',
 		$sites,
@@ -3601,20 +3479,224 @@ subtest 'Translated isolate landscape enables membership inspection' => sub {
 			job_id          => 'BIGSdb_67890'
 		}
 	);
-
 	ok( $data->{'inspection_enabled'}, 'Translated inspection enabled' );
-
-	is(
-		$data->{'resource'}->{'operation'},
-		'translate',
-		'Translation inspection operation retained'
-	);
-
-	is(
-		$data->{'resource'}->{'job_id'},
-		'BIGSdb_67890',
-		'Translation alignment resource retained'
-	);
+	is( $data->{'resource'}->{'operation'}, 'translate',    'Translation inspection operation retained' );
+	is( $data->{'resource'}->{'job_id'},    'BIGSdb_67890', 'Translation alignment resource retained' );
 };
-
+subtest 'Isolate sequence window retains grouped records and weights' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	my $q        = $plugin->{'cgi'};
+	$q->param( start  => 2 );
+	$q->param( width  => 2 );
+	$q->param( limit  => 2 );
+	$q->param( offset => 0 );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'status'},        'ok',                'Window retrieved' );
+	is( $result->{'dataset_type'},  'isolate_sequences', 'Dataset identified' );
+	is( $result->{'total_records'}, 3,                   'Three distinct sequences' );
+	is_deeply(
+		$result->{'records'},
+		[
+			{ id => 'sequence_1', sequence => 'AA', weight => 3 }, { id => 'sequence_2', sequence => 'GA', weight => 2 }
+		],
+		'Paginated fragments retain occurrence weights'
+	);
+	$q->param( offset => 2 );
+	$result = $plugin->_get_sequence_window($resource);
+	is_deeply( $result->{'records'}, [ { id => 'sequence_3', sequence => 'AA', weight => 1 } ], 'Final sequence page' );
+};
+subtest 'Isolate protein window distinguishes occurrences and sequences' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_translation_inspection_resource();
+	my $q        = $plugin->{'cgi'};
+	$q->param( start => 1 );
+	$q->param( width => 3 );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'operation'}, 'translate', 'Translation retained' );
+	is_deeply(
+		$result->{'records'}->[0],
+		{
+			id             => 'protein_1',
+			sequence       => 'MKA',
+			weight         => 5,
+			sequence_count => 2
+		},
+		'Protein occurrence and nucleotide sequence counts retained'
+	);
+	ok( !exists $result->{'records'}->[0]->{'allele_count'}, 'Nucleotide groups not misidentified as alleles' );
+};
+subtest 'Isolate sequence window filtered by residue' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	my $q        = $plugin->{'cgi'};
+	$q->param( pos     => 1 );
+	$q->param( residue => 'A' );
+	$q->param( start   => 2 );
+	$q->param( width   => 2 );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'total_records'}, 2, 'Two matching sequence groups' );
+	is_deeply(
+		[ map { $_->{'id'} } @{ $result->{'records'} } ],
+		[qw(sequence_1 sequence_2)],
+		'Correct residue-filtered groups'
+	);
+	is( $result->{'start'}, 2, 'Display window independent of filter position' );
+};
+subtest 'Isolate sequence selection resolves actual allele identifiers' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( selection_mode => 'alleles' );
+	$q->param( sequence_ids   => "1\n2\n999" );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'total_records'},            1,            'Two alleles resolve to one sequence' );
+	is( $result->{'records'}->[0]->{'id'},     'sequence_1', 'Correct grouped sequence selected' );
+	is( $result->{'records'}->[0]->{'weight'}, 3,            'Original occurrence weight retained' );
+	is_deeply( $result->{'missing_ids'}, ['999'], 'Missing allele identifier reported' );
+};
+subtest 'Isolate protein selection resolves nucleotide allele provenance' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_translation_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( selection_mode => 'alleles' );
+	$q->param( sequence_ids   => "1\n3\n999" );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'total_records'},        1,           'One matching protein group' );
+	is( $result->{'records'}->[0]->{'id'}, 'protein_1', 'Alleles resolved through contributing nucleotide sequences' );
+	is_deeply( $result->{'missing_ids'}, ['999'], 'Missing allele reported' );
+};
+subtest 'Explicit isolate sequence and protein group selection' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my @cases  = (
+		[ make_isolate_inspection_resource(),             'sequences', 'sequence_2' ],
+		[ make_isolate_translation_inspection_resource(), 'proteins',  'protein_2' ]
+	);
+	foreach my $case (@cases) {
+		my ( $resource, $mode, $id ) = @$case;
+		my $q = $plugin->{'cgi'};
+		$q->param( selection_mode => $mode );
+		$q->param( sequence_ids   => "$id\nmissing_group" );
+		my $result = $plugin->_get_sequence_window($resource);
+		is( $result->{'total_records'},        1,   "One selected $mode group" );
+		is( $result->{'records'}->[0]->{'id'}, $id, 'Correct group selected' );
+		is_deeply( $result->{'missing_ids'}, ['missing_group'], 'Missing group reported' );
+	}
+};
+subtest 'Invalid isolate sequence selection combinations rejected' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $dna     = make_isolate_inspection_resource();
+	my $protein = make_isolate_translation_inspection_resource();
+	my $q       = $plugin->{'cgi'};
+	$q->param( sequence_ids   => 'sequence_1' );
+	$q->param( selection_mode => 'proteins' );
+	ok( !$plugin->_get_sequence_window($dna), 'Protein group selection rejected for nucleotide alignment' );
+	$q->param( selection_mode => 'sequences' );
+	ok( !$plugin->_get_sequence_window($protein), 'Sequence group selection rejected for protein alignment' );
+	$q->param( pos     => 1 );
+	$q->param( residue => 'A' );
+	ok( !$plugin->_get_sequence_window($dna), 'Explicit selection cannot be combined with residue filtering' );
+};
+subtest 'Individual isolate sequence group membership' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( group_id        => 'sequence_1' );
+	$q->param( membership_type => 'isolates' );
+	$q->param( limit           => 2 );
+	$q->param( offset          => 0 );
+	my $result = $plugin->_get_isolate_group_members($resource);
+	is( $result->{'group_id'},         'sequence_1', 'Group retained' );
+	is( $result->{'isolate_count'},    3,            'Three isolates' );
+	is( $result->{'allele_count'},     2,            'Two distinct alleles' );
+	is( $result->{'occurrence_count'}, 3,            'Three occurrences' );
+	is_deeply( $result->{'ids'}, [ 1, 2 ], 'First membership page' );
+	$q->param( offset => 2 );
+	$result = $plugin->_get_isolate_group_members($resource);
+	is_deeply( $result->{'ids'}, [3], 'Final membership page' );
+	$q->param( membership_type => 'alleles' );
+	$q->param( offset          => 0 );
+	$result = $plugin->_get_isolate_group_members($resource);
+	is_deeply( $result->{'ids'}, [ '1', '2' ], 'Allele membership' );
+};
+subtest 'Individual isolate protein group membership' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_translation_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( group_id        => 'protein_1' );
+	$q->param( membership_type => 'isolates' );
+	my $result = $plugin->_get_isolate_group_members($resource);
+	is( $result->{'protein_count'},    1, 'One protein group' );
+	is( $result->{'sequence_count'},   2, 'Two nucleotide sequences' );
+	is( $result->{'occurrence_count'}, 5, 'Five occurrences' );
+	is( $result->{'isolate_count'},    4, 'Four distinct isolates' );
+	is( $result->{'allele_count'},     3, 'Three distinct alleles' );
+	is_deeply( $result->{'ids'}, [ 1, 2, 3, 4 ], 'Isolates deduplicated across contributing sequences' );
+	$q->param( group_id => 'missing_group' );
+	ok( !$plugin->_get_isolate_group_members($resource), 'Unknown protein group rejected' );
+};
+subtest 'Isolate alignment windows do not decode membership unnecessarily' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::LocusExplorer::_get_isolate_alignment_membership = sub {
+			die 'Unexpected membership decoding';
+		};
+		ok( $plugin->_get_sequence_window($resource), 'Unfiltered alignment window' );
+		$plugin->{'cgi'}->param( pos     => 1 );
+		$plugin->{'cgi'}->param( residue => 'A' );
+		ok( $plugin->_get_sequence_window($resource), 'Residue-filtered alignment window' );
+	}
+};
+subtest 'Isolate Sequence Explorer endpoints require authorisation' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	foreach my $function (qw(sequenceWindow groupMembers)) {
+		my $json = q();
+		{
+			no warnings 'redefine';
+			local *BIGSdb::Plugins::LocusExplorer::_get_inspection_resource = sub {
+				return;
+			};
+			open( my $fh, '>', \$json ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_sequence_inspection($function);
+		}
+		my $response = decode_json($json);
+		is( $response->{'status'}, 'unavailable', "$function requires an authorised alignment" );
+	}
+};
+subtest 'Isolate Sequence Explorer exposes appropriate selection controls' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	foreach my $operation (qw(align translate)) {
+		my $html = q();
+		{
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_print_sequence_explorer(
+				100,
+				{
+					isolate_dataset => 1,
+					operation       => $operation
+				}
+			);
+		}
+		like( $html, qr/variation_sequence_explorer/x, 'Sequence Explorer rendered' );
+		like( $html, qr/sequence_membership_type/x,    'Group membership selector rendered' );
+		like( $html, qr/value="alleles"/x,             'Explicit allele selection available' );
+		if ( $operation eq 'align' ) {
+			like( $html, qr/value="sequences"/x, 'Explicit sequence group selection available' );
+		} else {
+			unlike( $html, qr/value="sequences"/x, 'Nucleotide group selection not offered for proteins' );
+		}
+	}
+};
 done_testing;

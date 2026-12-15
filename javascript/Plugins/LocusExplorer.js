@@ -1329,6 +1329,11 @@ var BIGSdbLocusExplorer = (function() {
         };
     };
 
+    Landscape.prototype.isCustomSequenceMode = function(mode) {
+        return mode === 'alleles' ||
+            mode === 'proteins' ||
+            mode === 'sequences';
+    };
 
     Landscape.prototype.updateSequenceFilterControl = function() {
         const $filter = this.$root.find('.sequence_filter');
@@ -1340,7 +1345,7 @@ var BIGSdbLocusExplorer = (function() {
         const mode = this.sequenceSelectionMode;
         const active = this.inspection ||
             (mode === 'site' ? this.sequenceFilter : null);
-        const custom = mode === 'alleles' || mode === 'proteins';
+        const custom = this.isCustomSequenceMode(mode);
 
         const $option = $filter.find('option[value="site"]');
 
@@ -1358,10 +1363,14 @@ var BIGSdbLocusExplorer = (function() {
         this.$root.find('.sequence_custom_selection')
             .prop('hidden', !custom);
 
+        const labels = {
+            alleles: 'Allele identifiers',
+            proteins: 'Protein group identifiers',
+            sequences: 'Sequence group identifiers'
+        };
+
         this.$root.find('.sequence_selection_label > span')
-            .text(mode === 'proteins'
-                ? 'Protein group identifiers'
-                : 'Allele identifiers');
+            .text(labels[mode] || 'Allele identifiers');
 
         const $description = this.$root.find(
             '.sequence_filter_description'
@@ -2115,6 +2124,10 @@ var BIGSdbLocusExplorer = (function() {
                 );
             }
         );
+        this.$root.find('.variation_inspection_sequences')
+            .prop('disabled', !result.total);
+
+        this.updateSequenceFilterControl();
     };
 
 
@@ -2238,7 +2251,7 @@ var BIGSdbLocusExplorer = (function() {
             parameters.residue = this.sequenceFilter.residue;
         }
 
-        if (mode === 'alleles' || mode === 'proteins') {
+        if (this.isCustomSequenceMode(mode)) {
             if (!this.sequenceCustomIds.length) {
                 return;
             }
@@ -2579,7 +2592,16 @@ var BIGSdbLocusExplorer = (function() {
             scope: 'row'
         }).appendTo($row);
 
-        if (result.operation === 'translate') {
+        if (result.dataset_type === 'isolate_sequences') {
+            $('<button>', {
+                type: 'button',
+                class: 'sequence_record_id le_record_link',
+                title: 'View isolate and allele membership for ' +
+                    record.id
+            }).text(record.id).on('click', function() {
+                self.showIsolateGroupMembership(record.id);
+            }).appendTo($identifier);
+        } else if (result.operation === 'translate') {
             $('<button>', {
                 type: 'button',
                 class: 'sequence_record_id le_record_link',
@@ -2591,6 +2613,23 @@ var BIGSdbLocusExplorer = (function() {
             this.createAlleleLink(record.id)
                 .addClass('sequence_record_id')
                 .appendTo($identifier);
+        }
+
+        if (record.weight !== undefined) {
+            let title = 'Allele designation occurrences';
+
+            if (record.sequence_count !== undefined) {
+                title += '; ' +
+                    record.sequence_count.toLocaleString() +
+                    ' distinct nucleotide sequences';
+            }
+
+            $('<span>', {
+                class: 'sequence_record_weight',
+                title: title
+            }).text(
+                ' (' + record.weight.toLocaleString() + ')'
+            ).appendTo($identifier);
         }
 
         if (record.allele_count !== undefined) {
@@ -3558,6 +3597,7 @@ var BIGSdbLocusExplorer = (function() {
                 self.updateSequenceExplorer();
             } else {
                 self.cancelSequenceRequest();
+                self.closeSequenceProteinMembership();
             }
         });
 
@@ -3601,6 +3641,18 @@ var BIGSdbLocusExplorer = (function() {
         $viewer.find('.sequence_protein_close').on('click', function() {
             self.closeSequenceProteinMembership();
         });
+        $viewer.find('.sequence_membership_type')
+            .on('change', function() {
+                const $panel = $viewer.find(
+                    '.sequence_protein_members'
+                );
+
+                const groupId = $panel.data('groupId');
+
+                if (groupId && !$panel.prop('hidden')) {
+                    self.showIsolateGroupMembership(groupId, 0);
+                }
+            });
     };
 
     Landscape.prototype.setSequenceSelectionMode = function(mode) {
@@ -3623,7 +3675,7 @@ var BIGSdbLocusExplorer = (function() {
 
         this.updateSequenceFilterControl();
 
-        if (mode === 'alleles' || mode === 'proteins') {
+        if (this.isCustomSequenceMode(mode)) {
             this.cancelSequenceRequest();
 
             this.showSequenceError(
@@ -3665,6 +3717,151 @@ var BIGSdbLocusExplorer = (function() {
         if (request) {
             request.abort();
         }
+    };
+
+    Landscape.prototype.showIsolateGroupMembership = function(
+        groupId, offset = 0
+    ) {
+        const self = this;
+
+        if (!this.isIsolateDataset() || !this.canInspect()) {
+            return;
+        }
+
+        if (this.sequenceProteinRequest) {
+            const previous = this.sequenceProteinRequest;
+            this.sequenceProteinRequest = null;
+            previous.abort();
+        }
+
+        const $panel = this.$root.find(
+            '.sequence_protein_members'
+        );
+
+        const $status = $panel.find('.sequence_protein_status');
+        const $members = $panel.find('.sequence_protein_ids');
+        const $navigation = $panel.find(
+            '.sequence_protein_navigation'
+        );
+
+        const type = $panel.find(
+            '.sequence_membership_type'
+        ).val() || 'isolates';
+
+        const isolates = type === 'isolates';
+        const unit = isolates ? 'isolate' : 'allele';
+
+        const sameGroup = !$panel.prop('hidden') &&
+            $panel.data('groupId') === groupId &&
+            $panel.data('membershipType') === type;
+
+        $panel.data('groupId', groupId)
+            .data('membershipType', type)
+            .prop('hidden', false);
+
+        $panel.find('.sequence_protein_heading')
+            .text(groupId + ' — membership');
+
+        if (!sameGroup) {
+            $members.empty();
+            $navigation.empty();
+            $panel.find('.sequence_protein_actions').empty();
+        }
+
+        $status.text(
+            'Retrieving matching ' + unit + ' identifiers...'
+        );
+
+        $members.addClass('le_updating')
+            .attr('aria-busy', 'true')
+            .prop('inert', true);
+
+        $navigation.find('button').prop('disabled', true);
+
+        function showError(message) {
+            $status.text(message);
+            $members.empty();
+            $navigation.empty();
+        }
+
+        const request = this.requestInspection('groupMembers', {
+            group_id: groupId,
+            membership_type: type,
+            offset: offset,
+            limit: 50
+        });
+
+        this.sequenceProteinRequest = request;
+
+        request.done(function(result) {
+            if (self.sequenceProteinRequest !== request) {
+                return;
+            }
+
+            if (result.status !== 'ok' ||
+                result.group_id !== groupId ||
+                result.membership_type !== type ||
+                !Array.isArray(result.ids)) {
+                showError(
+                    result.message ||
+                    'Sequence group membership is unavailable.'
+                );
+                return;
+            }
+
+            let description =
+                result.isolate_count.toLocaleString() +
+                ' matching isolates; ' +
+                result.allele_count.toLocaleString() +
+                ' distinct alleles; ' +
+                result.occurrence_count.toLocaleString() +
+                ' allele occurrences.';
+
+            if (result.operation === 'translate') {
+                description += ' ' +
+                    result.sequence_count.toLocaleString() +
+                    ' distinct nucleotide sequences.';
+            }
+
+            $status.text(description);
+
+            self.renderNomenclatureIds(
+                $members.empty(),
+                result.ids,
+                function(id) {
+                    return isolates
+                        ? self.createIsolateLink(id)
+                        : self.createAlleleLink(id);
+                }
+            );
+
+            self.renderInspectionPagination(
+                $navigation,
+                result,
+                function(nextOffset) {
+                    self.showIsolateGroupMembership(
+                        groupId, nextOffset
+                    );
+                }
+            );
+        });
+
+        request.fail(function(xhr, status) {
+            if (status !== 'abort' &&
+                self.sequenceProteinRequest === request) {
+                showError('Unable to retrieve group membership.');
+            }
+        });
+
+        request.always(function() {
+            if (self.sequenceProteinRequest === request) {
+                self.sequenceProteinRequest = null;
+
+                $members.removeClass('le_updating')
+                    .attr('aria-busy', 'false')
+                    .prop('inert', false);
+            }
+        });
     };
 
     Landscape.prototype.showProteinMembership = function(groupId, offset = 0) {
@@ -3805,7 +4002,7 @@ var BIGSdbLocusExplorer = (function() {
     Landscape.prototype.loadSelectedSequenceIds = function() {
         const mode = this.sequenceSelectionMode;
 
-        if (mode !== 'alleles' && mode !== 'proteins') {
+        if (!this.isCustomSequenceMode(mode)) {
             return;
         }
 
