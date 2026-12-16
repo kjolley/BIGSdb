@@ -3734,6 +3734,17 @@ subtest 'Isolate Sequence Explorer exposes appropriate selection controls' => su
 		like( $html, qr/sequence_membership_type/x,    'Group membership selector rendered' );
 		like( $html, qr/value="alleles"/x,             'Explicit allele selection available' );
 		unlike( $html, qr/value="sequences"/x, 'Internal nucleotide sequence selection not offered' );
+		like( $html, qr/class="sequence_sort"/x, 'Sorting selector rendered' );
+		if ( $operation eq 'align' ) {
+			like(
+				$html,
+				qr/<option\ value="identifier"\ selected>Allele\ identifier<\/option>/x,
+				'Allele identifier sorting selected by default'
+			);
+		} else {
+			like( $html, qr/<option\ value="frequency"\ selected>/x, 'Protein frequency sorting selected by default' );
+			like( $html, qr/Protein\ group\ identifier/x,            'Protein identifier sorting available' );
+		}
 	}
 };
 subtest 'Isolate sequence window exposes actual allele identifiers' => sub {
@@ -3747,5 +3758,242 @@ subtest 'Isolate sequence window exposes actual allele identifiers' => sub {
 	is_deeply( $result->{'records'}->[1]->{'allele_ids'}, ['3'],        'Single allele identifier retained' );
 	is( $result->{'records'}->[1]->{'id'},     'sequence_2', 'Internal resource identifier unchanged' );
 	is( $result->{'records'}->[1]->{'weight'}, 2,            'Occurrence weight retained' );
+};
+
+sub make_sortable_isolate_inspection_resource {
+	my $resource = make_isolate_inspection_resource();
+	$resource->{'records'}->[2]->{'weight'} = 3;
+	return $resource;
+}
+
+sub make_sortable_sequence_allele_index {
+	return {
+		sequence_1 => [ '12', '10' ],
+		sequence_2 => ['2'],
+		sequence_3 => ['3']
+	};
+}
+subtest 'Isolate Sequence Explorer defaults to numerical allele ordering' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_sortable_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'sequence_allele_ids'} =
+	  make_sortable_sequence_allele_index();
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'sort_order'}, 'identifier', 'Default identifier ordering' );
+	is_deeply(
+		[ map { $_->{'id'} } @{ $result->{'records'} } ],
+		[qw(sequence_2 sequence_3 sequence_1)],
+		'Alleles sorted numerically rather than by acquisition order'
+	);
+	is_deeply(
+		$result->{'records'}->[2]->{'allele_ids'},
+		[ '10', '12' ],
+		'Allele identifiers within a group sorted numerically'
+	);
+	is_deeply(
+		[ map { $_->{'id'} } @{ $resource->{'records'} } ],
+		[qw(sequence_1 sequence_2 sequence_3)],
+		'Original alignment order unchanged'
+	);
+};
+subtest 'Isolate Sequence Explorer frequency ordering' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_sortable_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'sequence_allele_ids'} =
+	  make_sortable_sequence_allele_index();
+	$plugin->{'cgi'}->param( sequence_sort => 'frequency' );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'sort_order'}, 'frequency', 'Frequency ordering retained' );
+	is_deeply(
+		[ map { $_->{'id'} } @{ $result->{'records'} } ],
+		[qw(sequence_3 sequence_1 sequence_2)],
+		'Descending frequency with numerical allele identifier tie-break'
+	);
+	is_deeply(
+		[ map { $_->{'weight'} } @{ $result->{'records'} } ],
+		[ 3, 3, 2 ],
+		'Original occurrence weights retained'
+	);
+};
+subtest 'Alphanumeric allele identifiers sorted lexically' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_sortable_isolate_inspection_resource();
+	$plugin->{'datastore'}->{'allele_id_format'} = 'text';
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'sequence_allele_ids'} = {
+		sequence_1 => ['A2'],
+		sequence_2 => ['A10'],
+		sequence_3 => ['B1']
+	};
+	my $result = $plugin->_get_sequence_window($resource);
+	is_deeply( [ map { $_->{'allele_ids'}->[0] } @{ $result->{'records'} } ],
+		[qw(A10 A2 B1)], 'Alphanumeric identifiers sorted lexically' );
+};
+subtest 'Isolate Sequence Explorer sorts before pagination' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_sortable_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'sequence_allele_ids'} =
+	  make_sortable_sequence_allele_index();
+	my $q = $plugin->{'cgi'};
+	$q->param( limit  => 1 );
+	$q->param( offset => 0 );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'records'}->[0]->{'id'}, 'sequence_2', 'First sorted record' );
+	is( $result->{'total_records'},        3,            'Complete selection count retained' );
+	$q->param( offset => 1 );
+	$result = $plugin->_get_sequence_window($resource);
+	is( $result->{'records'}->[0]->{'id'}, 'sequence_3', 'Second sorted record' );
+	$q->param( offset => 2 );
+	$result = $plugin->_get_sequence_window($resource);
+	is( $result->{'records'}->[0]->{'id'}, 'sequence_1', 'Third sorted record' );
+};
+subtest 'Residue-filtered isolate alignment retains requested ordering' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_sortable_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'sequence_allele_ids'} =
+	  make_sortable_sequence_allele_index();
+	my $q = $plugin->{'cgi'};
+	$q->param( pos     => 1 );
+	$q->param( residue => 'A' );
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'total_records'}, 2, 'Two residue-matching groups' );
+	is_deeply(
+		[ map { $_->{'id'} } @{ $result->{'records'} } ],
+		[qw(sequence_2 sequence_1)],
+		'Residue-filtered groups sorted by allele identifier'
+	);
+	$q->param( sequence_sort => 'frequency' );
+	$result = $plugin->_get_sequence_window($resource);
+	is_deeply(
+		[ map { $_->{'id'} } @{ $result->{'records'} } ],
+		[qw(sequence_1 sequence_2)],
+		'Residue-filtered groups sorted by frequency'
+	);
+};
+subtest 'Isolate protein Sequence Explorer sorting' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_translation_inspection_resource();
+	$resource->{'records'}->[0]->{'id'} = 'protein_10';
+	my $result = $plugin->_get_sequence_window($resource);
+	is( $result->{'sort_order'}, 'frequency', 'Proteins default to frequency ordering' );
+	is_deeply(
+		[ map { $_->{'id'} } @{ $result->{'records'} } ],
+		[qw(protein_10 protein_2)],
+		'Most frequent protein displayed first'
+	);
+	$plugin->{'cgi'}->param( sequence_sort => 'identifier' );
+	$result = $plugin->_get_sequence_window($resource);
+	is_deeply(
+		[ map { $_->{'id'} } @{ $result->{'records'} } ],
+		[qw(protein_2 protein_10)],
+		'Protein group numbers sorted numerically'
+	);
+	$resource->{'records'}->[1]->{'weight'} = 5;
+	$plugin->{'cgi'}->param( sequence_sort => 'frequency' );
+	$result = $plugin->_get_sequence_window($resource);
+	is_deeply(
+		[ map { $_->{'id'} } @{ $result->{'records'} } ],
+		[qw(protein_2 protein_10)],
+		'Equal-frequency proteins sorted by group number'
+	);
+};
+subtest 'Compact allele index avoids membership decoding' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'sequence_allele_ids'} = {
+		sequence_1 => [ '1', '2' ],
+		sequence_2 => ['3'],
+		sequence_3 => ['4']
+	};
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::LocusExplorer::_get_isolate_alignment_membership = sub {
+			die 'Unexpected membership decoding';
+		};
+		my $result = $plugin->_get_sequence_window($resource);
+		is( $result->{'status'}, 'ok', 'Ordinary nucleotide window uses index' );
+		$plugin->{'cgi'}->param( selection_mode => 'alleles' );
+		$plugin->{'cgi'}->param( sequence_ids   => "1\n3\n999" );
+		$result = $plugin->_get_sequence_window($resource);
+		is( $result->{'total_records'}, 2, 'Explicit allele selection uses index' );
+		is_deeply( $result->{'missing_ids'}, ['999'], 'Missing allele reported' );
+		my $protein_resource = make_isolate_translation_inspection_resource();
+		$result = $plugin->_get_sequence_window($protein_resource);
+		is( $result->{'total_records'},        1,           'Protein allele selection uses index' );
+		is( $result->{'records'}->[0]->{'id'}, 'protein_1', 'Correct protein selected' );
+	}
+};
+subtest 'Legacy explicit allele selection decodes membership once' => sub {
+	my $plugin     = make_versioned_isolate_plugin();
+	my $resource   = make_isolate_inspection_resource();
+	my $membership = make_isolate_inspection_membership();
+	my $calls      = 0;
+	$plugin->{'cgi'}->param( selection_mode => 'alleles' );
+	$plugin->{'cgi'}->param( sequence_ids   => "1\n3" );
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::LocusExplorer::_get_isolate_alignment_membership = sub {
+			$calls++;
+			return $membership;
+		};
+		my $result = $plugin->_get_sequence_window($resource);
+		is( $result->{'status'},        'ok', 'Legacy resource remains usable' );
+		is( $result->{'total_records'}, 2,    'Correct allele groups selected' );
+		is_deeply(
+			[ map { $_->{'allele_ids'} } @{ $result->{'records'} } ],
+			[ [ '1', '2' ], ['3'] ],
+			'Allele identifiers available for fragment rendering'
+		);
+	}
+	is( $calls, 1, 'Membership decoded once for selection and display' );
+};
+subtest 'Compact index and legacy membership produce identical windows' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	my $data     = $plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'};
+	$data->{'membership'} = make_isolate_inspection_membership();
+	my $legacy = $plugin->_get_sequence_window($resource);
+	$data->{'sequence_allele_ids'} = {
+		sequence_1 => [ '1', '2' ],
+		sequence_2 => ['3'],
+		sequence_3 => ['4']
+	};
+	delete $data->{'membership'};
+	my $indexed = $plugin->_get_sequence_window($resource);
+	is_deeply( $indexed, $legacy, 'Window response unchanged by resource optimisation' );
+};
+subtest 'Invalid isolate Sequence Explorer sorting rejected' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'cgi'}->param( sequence_sort => 'invalid' );
+	ok( !$plugin->_get_sequence_window($resource), 'Unrecognised sorting mode rejected' );
+};
+subtest 'Invalid compact allele index rejected' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	my $data     = $plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'};
+	$data->{'membership'} = make_isolate_inspection_membership();
+	foreach my $index (
+		[],
+		{},
+		{
+			sequence_1 => [],
+			sequence_2 => ['3'],
+			sequence_3 => ['4']
+		}
+	  )
+	{
+		$data->{'sequence_allele_ids'} = $index;
+		ok( !$plugin->_get_sequence_window($resource), 'Malformed or incomplete index rejected' );
+	}
+};
+subtest 'Sequence definition Sequence Explorer ordering controls unchanged' => sub {
+	my $plugin = make_plugin();
+	my $html   = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_sequence_explorer(100);
+	}
+	unlike( $html, qr/class="sequence_sort"/x, 'Isolate-specific sorting control not rendered' );
 };
 done_testing;

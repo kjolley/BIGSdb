@@ -31,7 +31,7 @@ use BIGSdb::SequenceAnalysis qw(
   get_codon_usage
 );
 use BIGSdb::IsolateSequenceDataset;
-use BIGSdb::SequenceDataset qw(get_dataset_isolate_ids);
+use BIGSdb::SequenceDataset qw(get_dataset_isolate_ids get_sequence_allele_index);
 use BIGSdb::Utils;
 use BIGSdb::Constants qw(TEXT_FILE);
 use Digest::SHA       qw(sha256_hex);
@@ -413,8 +413,8 @@ sub _get_isolate_selected_sequence_records {
 			missing_ids => [ sort keys %missing ]
 		};
 	}
-	my $membership = $self->_get_isolate_alignment_membership($resource);
-	return if !$membership;
+	my $index = $self->_get_isolate_sequence_allele_index($resource);
+	return if !$index;
 	my @matching;
 	my %missing = %$ids;
 	foreach my $record ( @{ $resource->{'records'} } ) {
@@ -422,12 +422,9 @@ sub _get_isolate_selected_sequence_records {
 		return if !$sequence_ids;
 		my $matched = 0;
 		foreach my $sequence_id (@$sequence_ids) {
-			my $members = $membership->{$sequence_id};
-			return if ref $members ne 'ARRAY' || !@$members;
-			foreach my $member (@$members) {
-				return if ref $member ne 'HASH';
-				my $allele_id = $member->{'allele_id'};
-				return if !defined $allele_id || ref $allele_id;
+			my $allele_ids = $self->_get_indexed_allele_ids( $index, $sequence_id );
+			return if !$allele_ids;
+			foreach my $allele_id (@$allele_ids) {
 				if ( $ids->{$allele_id} ) {
 					$matched = 1;
 					delete $missing{$allele_id};
@@ -437,8 +434,9 @@ sub _get_isolate_selected_sequence_records {
 		push @matching, $record if $matched;
 	}
 	return {
-		records     => \@matching,
-		missing_ids => [ sort keys %missing ]
+		records      => \@matching,
+		missing_ids  => [ sort keys %missing ],
+		allele_index => $index
 	};
 }
 
@@ -2100,6 +2098,19 @@ sub _print_variation_landscape {
 	return;
 }
 
+sub _print_sequence_sort_control {
+	my ( $self, $options ) = @_;
+	my $translated          = $options->{'operation'} eq 'translate';
+	my $identifier_label    = $translated ? 'Protein group identifier' : 'Allele identifier';
+	my $identifier_selected = $translated ? q()                        : ' selected';
+	my $frequency_selected  = $translated ? ' selected'                : q();
+	say q(<label>Sort by <select class="sequence_sort">);
+	say qq(<option value="identifier"$identifier_selected>$identifier_label</option>);
+	say qq(<option value="frequency"$frequency_selected>Frequency (highest first)</option>);
+	say q(</select></label>);
+	return;
+}
+
 sub _print_sequence_explorer {
 	my ( $self, $length, $options ) = @_;
 	$options //= {};
@@ -2116,8 +2127,11 @@ sub _print_sequence_explorer {
 	say q(<option value="alleles">Selected allele identifiers</option>);
 	say q(<option value="proteins" hidden>Selected protein groups</option>);
 	say q(</select></label>);
-	say q(<label>Window <select class="sequence_width">);
 
+	if ( $options->{'isolate_dataset'} ) {
+		$self->_print_sequence_sort_control($options);
+	}
+	say q(<label>Window <select class="sequence_width">);
 	foreach my $width (qw(25 50 100 200)) {
 		my $selected = $width == 50 ? ' selected' : q();
 		say qq(<option value="$width"$selected>$width positions</option>);
@@ -4899,18 +4913,74 @@ sub _get_inspection_window_records {
 	return $self->_get_records_at_site( $resource->{'records'}, $site );
 }
 
-sub _get_sequence_group_allele_ids {
-	my ( $self, $record, $membership ) = @_;
-	my $members = $membership->{ $record->{'id'} };
-	return if ref $members ne 'ARRAY' || !@$members;
-	my %ids;
-	foreach my $member (@$members) {
-		return if ref $member ne 'HASH';
-		my $id = $member->{'allele_id'};
-		return if !defined $id || ref $id;
-		$ids{$id} = 1;
+sub _get_indexed_allele_ids {
+	my ( $self, $index, $id ) = @_;
+	my $ids = $index->{$id};
+	return if ref $ids ne 'ARRAY' || !@$ids;
+	foreach my $allele_id (@$ids) {
+		return if !defined $allele_id || ref $allele_id || !length $allele_id;
 	}
-	return [ sort keys %ids ];
+	return $ids;
+}
+
+sub _get_isolate_sequence_sort_order {
+	my ( $self, $resource ) = @_;
+	my $order = $self->{'cgi'}->param('sequence_sort');
+	$order //=
+	  $resource->{'operation'} eq 'translate'
+	  ? 'frequency'
+	  : 'identifier';
+	return if $order ne 'identifier' && $order ne 'frequency';
+	return $order;
+}
+
+sub _get_sorted_isolate_window_records {
+	my ( $self, $resource, $selection, $order ) = @_;
+	my $translated = $resource->{'operation'} eq 'translate';
+	my $numeric    = 1;
+	my $index;
+	if ( !$translated ) {
+		my $locus_info = $self->{'datastore'}->get_locus_info( $resource->{'locus'} );
+		return if !$locus_info;
+		$numeric = ( $locus_info->{'allele_id_format'} // q() ) eq 'integer';
+		$index   = $selection->{'allele_index'} // $self->_get_isolate_sequence_allele_index($resource);
+		return if !$index;
+	}
+	my @rows;
+	foreach my $record ( @{ $selection->{'records'} } ) {
+		my $identifier;
+		my $row = $record;
+		if ($translated) {
+			return if $record->{'id'} !~ /\Aprotein_[1-9][0-9]*\z/x;
+			$identifier = substr( $record->{'id'}, 8 );
+		} else {
+			my $ids = $self->_get_indexed_allele_ids( $index, $record->{'id'} );
+			return if !$ids;
+			my @ids = sort { $numeric ? $a <=> $b : $a cmp $b } @$ids;
+			$identifier = $ids[0];
+			$row        = { %$record, allele_ids => \@ids };
+		}
+		push @rows,
+		  {
+			record     => $row,
+			identifier => $identifier,
+			weight     => $record->{'weight'} // 1
+		  };
+	}
+	@rows = sort {
+		my $frequency_cmp =
+			$order eq 'frequency'
+		  ? $b->{'weight'} <=> $a->{'weight'}
+		  : 0;
+		my $identifier_cmp =
+			$numeric
+		  ? $a->{'identifier'} <=> $b->{'identifier'}
+		  : $a->{'identifier'} cmp $b->{'identifier'};
+		$frequency_cmp
+		  || $identifier_cmp
+		  || $a->{'record'}->{'id'} cmp $b->{'record'}->{'id'};
+	} @rows;
+	return [ map { $_->{'record'} } @rows ];
 }
 
 sub _get_sequence_window {
@@ -4920,6 +4990,11 @@ sub _get_sequence_window {
 	my $pagination = $self->_get_inspection_pagination( DEFAULT_SEQUENCE_ROWS, MAX_SEQUENCE_ROWS );
 	return if !$pagination;
 	my $isolate_dataset = ( $resource->{'dataset_type'} // q() ) eq 'isolate_sequences';
+	my $order;
+	if ($isolate_dataset) {
+		$order = $self->_get_isolate_sequence_sort_order($resource);
+		return if !defined $order;
+	}
 	my $selection =
 		$isolate_dataset
 	  ? $self->_get_isolate_window_selection($resource)
@@ -4927,13 +5002,11 @@ sub _get_sequence_window {
 	return if !$selection;
 	my $records = $selection->{'records'};
 	return if !defined $records;
-	my $page = $self->_paginate_inspection_records( $records, $pagination );
-	my $membership;
-
-	if ( $isolate_dataset && $resource->{'operation'} eq 'align' ) {
-		$membership = $self->_get_isolate_alignment_membership($resource);
-		return if !$membership;
+	if ($isolate_dataset) {
+		$records = $self->_get_sorted_isolate_window_records( $resource, $selection, $order );
+		return if !defined $records;
 	}
+	my $page = $self->_paginate_inspection_records( $records, $pagination );
 	my @fragments;
 	foreach my $record (@$page) {
 		my $fragment = {
@@ -4946,9 +5019,7 @@ sub _get_sequence_window {
 				$fragment->{'sequence_count'} =
 				  scalar @{ $record->{'allele_ids'} };
 			} else {
-				my $ids = $self->_get_sequence_group_allele_ids( $record, $membership );
-				return if !$ids;
-				$fragment->{'allele_ids'} = $ids;
+				$fragment->{'allele_ids'} = $record->{'allele_ids'};
 			}
 		} elsif ( $resource->{'operation'} eq 'translate' ) {
 			$fragment->{'allele_count'} =
@@ -4968,6 +5039,7 @@ sub _get_sequence_window {
 	my $mode = $self->{'cgi'}->param('selection_mode');
 	if ($isolate_dataset) {
 		$response->{'dataset_type'} = 'isolate_sequences';
+		$response->{'sort_order'}   = $order;
 		if ( defined $mode ) {
 			$response->{'missing_ids'} = $selection->{'missing_ids'};
 		}
@@ -5024,6 +5096,22 @@ sub _get_isolate_alignment_membership {
 	my $membership = $self->{'jobManager'}->get_job_data( $acquisition_id, 'membership' );
 	return if ref $membership ne 'HASH';
 	return $membership;
+}
+
+sub _get_isolate_sequence_allele_index {
+	my ( $self, $resource ) = @_;
+	my $acquisition_id = $resource->{'acquisition_job_id'};
+	return if !defined $acquisition_id;
+	my $index = $self->{'jobManager'}->get_job_data( $acquisition_id, 'sequence_allele_ids' );
+	if ( defined $index ) {
+		return if ref $index ne 'HASH';
+		return $index;
+	}
+
+	#Compatibility with acquisition resources created before the allele index.
+	my $membership = $self->_get_isolate_alignment_membership($resource);
+	return if !$membership;
+	return get_sequence_allele_index($membership);
 }
 
 sub _get_membership_sequence_ids {

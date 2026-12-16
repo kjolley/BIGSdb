@@ -3,7 +3,12 @@ use strict;
 use warnings;
 use 5.010;
 use Test::More;
-use BIGSdb::SequenceDataset qw(group_sequence_records get_dataset_counts get_dataset_isolate_ids);
+use BIGSdb::SequenceDataset qw(
+  group_sequence_records
+  get_dataset_counts
+  get_dataset_isolate_ids
+  get_sequence_allele_index
+);
 subtest 'Group identical sequences' => sub {
 	my $dataset = group_sequence_records(
 		[
@@ -79,9 +84,7 @@ subtest 'Preserve isolate provenance' => sub {
 	);
 };
 subtest 'Empty sequences' => sub {
-	my $dataset = group_sequence_records(
-		[ { id => '1', sequence => q() }, { id => '2', sequence => 'ATG' } ]
-	);
+	my $dataset = group_sequence_records( [ { id => '1', sequence => q() }, { id => '2', sequence => 'ATG' } ] );
 	is( scalar @{ $dataset->{'records'} },  1,            'Empty sequences excluded' );
 	is( $dataset->{'records'}->[0]->{'id'}, 'sequence_1', 'Group identifiers remain consecutive' );
 };
@@ -107,5 +110,40 @@ subtest 'Retrieve distinct represented isolates' => sub {
 		[ 2, 3, 10 ],
 		'Isolate identifiers deduplicated and numerically sorted'
 	);
+};
+subtest 'Compact sequence allele index' => sub {
+	my $membership = {
+		sequence_1 => [
+			{ isolate_id => 1, allele_id => '10' },
+			{ isolate_id => 2, allele_id => '10' },
+			{ isolate_id => 3, allele_id => '2' }
+		],
+		sequence_2 => [ { isolate_id => 4, allele_id => 'A1' } ]
+	};
+	is_deeply(
+		get_sequence_allele_index($membership),
+		{
+			sequence_1 => [ '10', '2' ],
+			sequence_2 => ['A1']
+		},
+		'Distinct allele identifiers indexed without isolate provenance'
+	);
+	is( scalar @{ $membership->{'sequence_1'} }, 3, 'Original membership unchanged' );
+};
+subtest 'Empty sequence allele index' => sub {
+	is_deeply( get_sequence_allele_index( {} ), {}, 'Empty acquisition has valid empty index' );
+};
+subtest 'Invalid sequence allele index input rejected' => sub {
+	foreach my $membership (
+		undef, [],
+		{ sequence_1 => [] },
+		{ sequence_1 => 'invalid' },
+		{ sequence_1 => [ { isolate_id => 1 } ] },
+		{ sequence_1 => [ { allele_id  => q() } ] },
+		{ sequence_1 => [ { allele_id  => [] } ] }
+	  )
+	{
+		ok( !get_sequence_allele_index($membership), 'Invalid membership rejected' );
+	}
 };
 done_testing;

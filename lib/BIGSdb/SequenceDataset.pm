@@ -21,7 +21,7 @@ use strict;
 use warnings;
 use 5.010;
 use Exporter qw(import);
-our @EXPORT_OK = qw(group_sequence_records get_dataset_counts get_dataset_isolate_ids);
+our @EXPORT_OK = qw(group_sequence_records get_dataset_counts get_dataset_isolate_ids get_sequence_allele_index);
 
 sub group_sequence_records {
 	my ($records) = @_;
@@ -88,5 +88,24 @@ sub get_dataset_isolate_ids {
 		}
 	}
 	return [ sort { $a <=> $b } keys %ids ];
+}
+
+sub get_sequence_allele_index {
+	my ($membership) = @_;
+	return if ref $membership ne 'HASH';
+	my %index;
+	foreach my $id ( keys %$membership ) {
+		my $members = $membership->{$id};
+		return if ref $members ne 'ARRAY' || !@$members;
+		my %alleles;
+		foreach my $member (@$members) {
+			return if ref $member ne 'HASH';
+			my $allele_id = $member->{'allele_id'};
+			return if !defined $allele_id || ref $allele_id || !length $allele_id;
+			$alleles{$allele_id} = 1;
+		}
+		$index{$id} = [ sort keys %alleles ];
+	}
+	return \%index;
 }
 1;

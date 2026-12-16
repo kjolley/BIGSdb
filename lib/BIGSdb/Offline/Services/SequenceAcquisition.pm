@@ -24,7 +24,8 @@ use 5.010;
 use parent qw(BIGSdb::Offline::Service);
 use BIGSdb::Exceptions;
 use BIGSdb::IsolateSequenceDataset;
-use Log::Log4perl qw(get_logger);
+use BIGSdb::SequenceDataset qw(get_sequence_allele_index);
+use Log::Log4perl           qw(get_logger);
 use Try::Tiny;
 my $logger = get_logger('BIGSdb.Offline.Services');
 
@@ -65,13 +66,17 @@ sub _run_acquisition_job {
 	my $dataset = $provider->get_dataset( $params->{'locus'}, $ids );
 	BIGSdb::Exception::Plugin->throw('Cannot acquire isolate sequence dataset.')
 	  if !$dataset || $dataset->{'error'};
+	my $allele_index = get_sequence_allele_index( $dataset->{'membership'} );
+	BIGSdb::Exception::Plugin->throw('Cannot construct sequence allele index.')
+	  if !$allele_index;
 	$manager->update_job_status( $job_id, { stage => 'Saving acquired dataset' } );
 	$manager->set_job_data_batch(
 		$job_id,
 		{
-			input            => $dataset->{'records'},
-			membership       => $dataset->{'membership'},
-			dataset_metadata => $self->_get_dataset_metadata($dataset)
+			input               => $dataset->{'records'},
+			membership          => $dataset->{'membership'},
+			sequence_allele_ids => $allele_index,
+			dataset_metadata    => $self->_get_dataset_metadata($dataset)
 		}
 	);
 	return;

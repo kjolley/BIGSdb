@@ -5,7 +5,7 @@ use 5.010;
 use Test::More;
 use BIGSdb::Offline::Services::SequenceAcquisition;
 use Log::Log4perl qw(:easy);
- Log::Log4perl->easy_init($OFF);
+Log::Log4perl->easy_init($OFF);
 {
 
 	package MockAcquisitionJobManager;
@@ -165,7 +165,12 @@ subtest 'Successful sequence acquisition' => sub {
 	is_deeply( $provider->{'ids'}, [ 1, 2, 3 ], 'Submitted selection retained' );
 	my $data = $manager->{'data'}->{$job_id};
 	is_deeply( $data->{'input'}, $provider->{'dataset'}->{'records'}, 'Grouped sequence records and weights saved' );
-	is_deeply( $data->{'membership'},  $provider->{'dataset'}->{'membership'}, 'Complete provenance saved' );
+	is_deeply( $data->{'membership'}, $provider->{'dataset'}->{'membership'}, 'Complete provenance saved' );
+	is_deeply(
+		$data->{'sequence_allele_ids'},
+		{ sequence_1 => ['1'] },
+		'Compact allele index saved with acquisition resources'
+	);
 	is_deeply( $data->{'isolate_ids'}, [ 1, 2, 3 ], 'Original selection including excluded isolates retained' );
 	is( $data->{'dataset_metadata'}->{'selected_isolate_count'}, 3, 'Selected isolate count saved' );
 	is( $data->{'dataset_metadata'}->{'excluded_isolate_count'}, 1, 'Excluded isolate count saved' );
@@ -200,6 +205,8 @@ subtest 'No available sequences is a valid result' => sub {
 	$plugin->run_job( $job_id, make_params() );
 	is_deeply( $manager->{'data'}->{$job_id}->{'input'}, [], 'Empty sequence dataset saved' );
 	is( $manager->{'batch_calls'}, 1, 'Empty dataset saved successfully' );
+	is_deeply( $manager->{'data'}->{$job_id}->{'sequence_allele_ids'},
+		{}, 'Empty allele index saved for empty acquisition' );
 };
 subtest 'Acquisition failure does not publish results' => sub {
 	my ( $plugin, $manager, $provider ) = make_plugin();
@@ -297,5 +304,16 @@ subtest 'Legacy acquisition job rejected' => sub {
 	isa_ok( $@, 'BIGSdb::Exception::Plugin' );
 	is( $provider->{'calls'},      0, 'No acquisition attempted' );
 	is( $manager->{'batch_calls'}, 0, 'No resources published' );
+};
+subtest 'Invalid allele provenance prevents acquisition publication' => sub {
+	my ( $plugin, $manager, $provider ) = make_plugin();
+	delete $provider->{'dataset'}->{'membership'}->{'sequence_1'}->[0]->{'allele_id'};
+	my $success = eval {
+		$plugin->run_job( $job_id, make_params() );
+		1;
+	};
+	ok( !$success, 'Invalid allele provenance rejected' );
+	isa_ok( $@, 'BIGSdb::Exception::Plugin' );
+	is( $manager->{'batch_calls'}, 0, 'No incomplete acquisition resources published' );
 };
 done_testing;

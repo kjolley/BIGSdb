@@ -1329,9 +1329,9 @@ var BIGSdbLocusExplorer = (function() {
         };
     };
 
-	Landscape.prototype.isCustomSequenceMode = function(mode) {
-	    return mode === 'alleles' || mode === 'proteins';
-	};
+    Landscape.prototype.isCustomSequenceMode = function(mode) {
+        return mode === 'alleles' || mode === 'proteins';
+    };
 
     Landscape.prototype.updateSequenceFilterControl = function() {
         const $filter = this.$root.find('.sequence_filter');
@@ -2241,6 +2241,11 @@ var BIGSdbLocusExplorer = (function() {
             offset: this.sequenceOffset,
             limit: limit
         };
+        const $sort = $viewer.find('.sequence_sort');
+
+        if ($sort.length) {
+            parameters.sequence_sort = $sort.val();
+        }
 
         const mode = this.sequenceSelectionMode;
 
@@ -3608,6 +3613,10 @@ var BIGSdbLocusExplorer = (function() {
         });
 
         $viewer.find('.sequence_rows').on('change', function() {
+            self.sequenceOffset = 0;
+            self.updateSequenceExplorer();
+        });
+        $viewer.find('.sequence_sort').on('change', function() {
             self.sequenceOffset = 0;
             self.updateSequenceExplorer();
         });
