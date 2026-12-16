@@ -41,7 +41,6 @@ use Log::Log4perl     qw(get_logger);
 use Fcntl             qw(O_WRONLY O_CREAT O_EXCL);
 use List::Util        qw(any);
 my $logger = get_logger('BIGSdb.Plugins');
-use Bio::SeqIO;
 use constant MAX_SEQUENCES                 => 5000;
 use constant MAX_DISPLAY_PROTEIN_GROUPS    => 100;
 use constant DEFAULT_INSPECTION_LIMIT      => 50;
@@ -52,7 +51,6 @@ use constant DEFAULT_SEQUENCE_ROWS         => 25;
 use constant MAX_SEQUENCE_ROWS             => 100;
 use constant DEFAULT_SEQUENCE_WIDTH        => 50;
 use constant MAX_SEQUENCE_WIDTH            => 200;
-use constant STYLESHEET                    => 'https://pubmlst.org/css/bigsdb.min.css';
 
 sub get_attributes {
 	my ($self) = @_;
@@ -65,9 +63,10 @@ sub get_attributes {
 				email       => 'keith.jolley@biology.ox.ac.uk',
 			}
 		],
-		description      => 'Tool for analysing allele sequences stored for particular locus',
-		full_description => 'This plugin generates a schematic showing the polymorphic sites within a locus, '
-		  . 'calculate the GC content, codon usage, and generate aligned translated sequences for selected alleles.',
+		description      => 'Explore sequence characteristics and variation within a locus',
+		full_description => 'Analyse allele sequences from sequence definition or isolate databases. '
+		  . 'Explore polymorphic sites, sequence composition, codon usage and translated proteins, '
+		  . 'with interactive alignments and allele or isolate membership inspection.',
 		category   => 'Analysis',
 		menutext   => 'Locus Explorer',
 		buttontext => 'Locus Explorer',
@@ -559,18 +558,6 @@ sub _get_sequence_records {
 		return $context->{'dataset'}->{'records'};
 	}
 	return $self->_get_defined_allele_records($context);
-}
-
-sub get_html_header {
-	my ($self) = @_;
-	my $stylesheet = $self->{'config'}->{'stylesheet'} // STYLESHEET;
-	my $buffer =
-		qq(<!DOCTYPE html>\n)
-	  . qq(<html><head><title>Polymorphic site analysis</title>\n)
-	  . qq(<meta name="viewport" content="width=device-width" />\n)
-	  . qq(<link rel="stylesheet" type="text/css" href="$stylesheet" media="Screen" />\n)
-	  . qq(<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />\n</head><body>\n);
-	return $buffer;
 }
 
 sub _is_isolate_database {
@@ -1758,7 +1745,7 @@ sub _print_completed_isolate_alignment {
 		}
 	);
 	my $exports = $self->_get_isolate_export_files( $params->{'acquisition_job_id'}, $job_id, 'align', 1 );
-	$self->_print_isolate_variation_downloads( $sites, $weighting, $exports );
+	$self->_print_isolate_variation_downloads( $sites, $weighting, $exports, $params->{'data_type'} );
 	return 1;
 }
 
@@ -1892,6 +1879,45 @@ sub _print_alignment_wait {
 	return;
 }
 
+sub _get_polymorphic_site_counts {
+	my ( $self, $sites ) = @_;
+	my %freqs;
+	foreach my $site (@$sites) {
+		my $counts = $site->{'counts'};
+		next if keys %$counts < 2;
+		$freqs{ $site->{'position'} } = $counts;
+	}
+	return \%freqs;
+}
+
+sub _print_detailed_residue_frequencies {
+	my ( $self, $sites, $data_type, $weighting_label ) = @_;
+	my $freqs = $self->_get_polymorphic_site_counts($sites);
+	return if !keys %$freqs;
+	my ( $buffer, $filename ) =
+	  $self->get_freq_table( $freqs, { data_type => $data_type } );
+	if ($buffer) {
+		say q(<details class="locus_variation_details le_details">);
+		say q(<summary>);
+		say q(<span class="fas fa-table" aria-hidden="true"></span>);
+		say q(<span>Detailed residue frequency table</span>);
+		say q(</summary>);
+		say q(<div class="le_details_content scrollable">);
+		if ( defined $weighting_label ) {
+			say qq(<p class="comment">Weighting: $weighting_label.</p>);
+		}
+		say $buffer;
+		say q(</div></details>);
+	}
+	return if !defined $filename;
+	my $description = 'Residue frequencies';
+	$description .= " ($weighting_label)" if defined $weighting_label;
+	return {
+		filename    => $filename,
+		description => $description
+	};
+}
+
 sub _print_variation_results {
 	my ( $self, $locus, $records, $options ) = @_;
 	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
@@ -1905,34 +1931,9 @@ sub _print_variation_results {
 			%$options, data_type => $data_type
 		}
 	);
-	my %freqs;
-
-	foreach my $site (@$sites) {
-		my $counts = $site->{'counts'};
-		next if keys %$counts < 2;
-		$freqs{ $site->{'position'} } = $counts;
-	}
 	my @files;
-	if ( keys %freqs ) {
-		my ( $buffer, $filename ) = $self->get_freq_table( \%freqs, $locus_info );
-		if ( defined $filename ) {
-			push @files,
-			  {
-				filename    => $filename,
-				description => 'Residue frequencies'
-			  };
-		}
-		if ($buffer) {
-			say q(<details class="locus_variation_details le_details">);
-			say q(<summary>);
-			say q(<span class="fas fa-table" aria-hidden="true"></span>);
-			say q(<span>Detailed residue frequency table</span>);
-			say q(</summary>);
-			say q(<div class="le_details_content scrollable">);
-			say $buffer;
-			say q(</div></details>);
-		}
-	}
+	my $frequency_file = $self->_print_detailed_residue_frequencies( $sites, $data_type );
+	push @files, $frequency_file if $frequency_file;
 	$self->_print_variation_downloads( $records, $sites, $data_type, \@files );
 	return;
 }
@@ -2724,7 +2725,7 @@ sub _print_analysis_downloads {
 	return if !@buffer;
 	say q(<div class="box" id="resultsfooter">);
 	say q(<h3>Downloads</h3>);
-	if (@$export_files) {
+	if ( any { $_->{'on_demand'} } @$export_files ) {
 		say q(<p class="comment">Sequence files contain distinct alleles or proteins. )
 		  . q(Membership files retain all associated allele designation occurrences.</p>);
 	}
@@ -2784,7 +2785,7 @@ sub _print_completed_isolate_translation {
 	);
 	my $exports =
 	  $self->_get_isolate_export_files( $task->{'params'}->{'acquisition_job_id'}, $job_id, 'translate', 1 );
-	$self->_print_isolate_variation_downloads( $resources->{'sites'}, $weighting, $exports );
+	$self->_print_isolate_variation_downloads( $resources->{'sites'}, $weighting, $exports, 'peptide' );
 	return 1;
 }
 
@@ -3201,7 +3202,7 @@ sub _print_overview_downloads {
 }
 
 sub _print_isolate_variation_downloads {
-	my ( $self, $sites, $weighting, $exports ) = @_;
+	my ( $self, $sites, $weighting, $exports, $data_type ) = @_;
 	return if !@$sites;
 	my $prefix = BIGSdb::Utils::get_random();
 	my $label =
@@ -3220,7 +3221,10 @@ sub _print_isolate_variation_downloads {
 			rows     => $self->_get_variation_residue_rows($sites)
 		}
 	];
-	$self->_print_analysis_downloads( [], $text_files, $exports );
+	my @files          = @{ $exports // [] };
+	my $frequency_file = $self->_print_detailed_residue_frequencies( $sites, $data_type, $label );
+	push @files, $frequency_file if $frequency_file;
+	$self->_print_analysis_downloads( [], $text_files, \@files );
 	return;
 }
 
@@ -3607,101 +3611,6 @@ sub _does_seq_length_vary {
 	return;
 }
 
-sub get_snp_schematic {
-	my ( $self, $locus, $seqs, $seq_file, $align_width, $options ) = @_;
-	$options //= {};
-	my $seq_count  = scalar @$seqs;
-	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
-	my $sites      = $options->{'sites'};
-	if ( !defined $sites ) {
-		my $records = [ map { +{ sequence => $_ } } @$seqs ];
-		$sites = get_site_stats( $records, { data_type => $locus_info->{'data_type'} } );
-	}
-	my $std_length = scalar @$sites;
-	my $pagebuffer = q();
-	my @linebuffer;
-	my $ps = 0;
-	my $freqs;
-	for my $i ( 0 .. $std_length - 1 ) {
-		if ( $i % $align_width == 0 ) {
-			my $length;
-			if ( ( $i + $align_width ) > $std_length ) {
-				$length = $std_length;
-			} else {
-				$length = $i + $align_width;
-			}
-			foreach my $line (@linebuffer) {
-				( my $test = $line ) =~ tr/\&nbsp;//d;
-				next if $test eq q();
-				$pagebuffer .= q(&nbsp;) x 7 . qq($line<br />\n);
-			}
-			undef @linebuffer;
-			$pagebuffer .= $self->_get_seq_ruler( $i + 1, $length, $align_width );
-			$pagebuffer .= qq(<br />\n);
-		}
-		my $counts = $sites->[$i]->{'counts'};
-		if ( keys %$counts > 1 ) {
-			$freqs->{ $i + 1 } = $counts;
-			$ps++;
-		}
-		my $linenumber = 0;
-		foreach my $base ( sort { $counts->{$b} <=> $counts->{$a} || $a cmp $b } keys %$counts ) {
-			my $prop  = $counts->{$base} / $seq_count;
-			my $class = $self->_get_prop_class($prop);
-			if ( $seq_file || $options->{'job_id'} || $options->{'resource_id'} ) {
-				my $pos = $i + 1;
-				my $resource;
-				if ( $options->{'job_id'} ) {
-					$resource = "job_id=$options->{'job_id'}";
-				} elsif ( $options->{'resource_id'} ) {
-					$resource = "resource_id=$options->{'resource_id'}";
-				} else {
-					$resource = "file=$seq_file";
-				}
-				$linebuffer[$linenumber] .=
-					qq(<a href="$self->{'system'}->{'script_name'}?db=$self->{'instance'}&amp;)
-				  . q(page=plugin&amp;name=LocusExplorer&amp;analysis=snp&amp;function=siteExplorer&amp;)
-				  . qq($resource&amp;locus=$locus&amp;pos=$pos" class="$class">$base</a>);
-			} else {
-				$linebuffer[$linenumber] .= qq(<span class="$class">$base</span>);
-			}
-			$linenumber++;
-		}
-		for ( my $j = $linenumber ; $j < 21 ; $j++ ) {
-			$linebuffer[$j] .= q(&nbsp;);
-		}
-	}
-	foreach my $line (@linebuffer) {
-		( my $test = $line ) =~ tr/\&nbsp;//d;
-		next if $test eq q();
-		$pagebuffer .= q(&nbsp;) x 7 . qq($line<br />\n);
-	}
-	my $pluralps          = $ps != 1                                ? 's'          : '';
-	my $plural            = $seq_count != 1                         ? 's'          : '';
-	my $nuc_or_pep        = $locus_info->{'data_type'} eq 'peptide' ? 'amino acid' : 'nucleotide';
-	my $allele_or_variant = $locus_info->{'data_type'} eq 'peptide' ? 'variant'    : 'allele';
-	my $buffer =
-		q(<div class="results">)
-	  . qq(<p>The colour codes represent the percentage of ${allele_or_variant}s that have )
-	  . qq(a particular $nuc_or_pep at each position. Click anywhere within )
-	  . q(the sequence to drill down to allele and profile information. )
-	  . q(The width of the display can be altered by going to the options )
-	  . q(page - change this if the display goes off the page.</p>)
-	  . qq(<p>$seq_count $allele_or_variant$plural included in analysis. )
-	  . qq($ps polymorphic site$pluralps found.</p><p><b>Key: </b>);
-	foreach my $low (qw (0 10 20 30 40 50 60 70 80 90)) {
-		my $high = $low + 10;
-		$buffer .= q( | ) if $low;
-		$buffer .= qq(<span class="pc$high">);
-		$buffer .= q(&gt;) if $low;
-		$buffer .= qq($low - $high</span>);
-	}
-	$buffer .= qq(</p><div class="scrollable"><div class="seqmap" style="white-space:nowrap">\n);
-	$buffer .= $pagebuffer;
-	$buffer .= q(</div></div></div>);
-	return ( $buffer, $freqs );
-}
-
 sub _get_translation_resources {
 	my ( $self, $job_id ) = @_;
 	my $manager = $self->{'jobManager'};
@@ -4001,49 +3910,6 @@ sub _get_site_explorer_records {
 	return if !$resource;
 	return if ( $resource->{'dataset_type'} // q() ) eq 'isolate_sequences';
 	return $resource->{'records'};
-}
-
-sub _get_seq_ruler {
-	my ( $self, $start, $length, $width ) = @_;
-	my $ruler      = '';
-	my $num_labels = ( $width / 10 ) + 1;
-	my @label;    # Position label every 10 bases
-	push @label, $start;
-	for ( my $i = 1 ; $i < $num_labels ; $i++ ) {
-		my $value = $start - 1 + ( $i * 10 );
-		push @label, $value if $value <= $length;
-	}
-	my $num_spaces = 8 - length( $label[0] );
-	$ruler .= ( q(&nbsp;) x $num_spaces ) . $label[0]
-	  if length($ruler) < $length;
-
-	# First label on 1, rest on tens
-	# Each label must occupy 9 characters
-	for ( my $i = 1 ; $i < $num_labels ; $i++ ) {
-		if ( $label[$i] ) {
-			$num_spaces = 9 - length( $label[$i] );
-			$label[$i] = ( q(&nbsp;) x $num_spaces ) . $label[$i];
-			$ruler .= ( $label[$i] . q( ) );
-		}
-	}
-	$ruler .= qq(\n);
-	return $ruler;
-}
-
-sub _get_prop_class {
-
-	#Return CSS class name for given proportion
-	my ( $self, $prop ) = @_;
-	if ( $prop <= 0.1 ) { return 'pc10' }
-	if ( $prop <= 0.2 ) { return 'pc20' }
-	if ( $prop <= 0.3 ) { return 'pc30' }
-	if ( $prop <= 0.4 ) { return 'pc40' }
-	if ( $prop <= 0.5 ) { return 'pc50' }
-	if ( $prop <= 0.6 ) { return 'pc60' }
-	if ( $prop <= 0.7 ) { return 'pc70' }
-	if ( $prop <= 0.8 ) { return 'pc80' }
-	if ( $prop <= 0.9 ) { return 'pc90' }
-	return 'pc100';
 }
 
 sub _site_explorer {
@@ -4597,11 +4463,14 @@ sub _start_isolate_translation {
 
 sub get_freq_table {
 	my ( $self, $freqs, $locus_info ) = @_;
-	my $buffer;
-	return $buffer if ref $freqs ne 'HASH';
+	return if ref $freqs ne 'HASH' || !keys %$freqs;
+	my $buffer   = q();
 	my $temp     = BIGSdb::Utils::get_random();
 	my $filename = $self->{'config'}->{'tmp_dir'} . "/$temp.txt";
-	open( my $fh, '>', $filename ) or $logger->error("Can't open output file $filename");
+	open( my $fh, '>', $filename ) or do {
+		$logger->error("Can't open output file $filename: $!");
+		return;
+	};
 	my $heading = $locus_info->{'data_type'} eq 'DNA' ? 'Nucleotide' : 'Amino acid';
 	$buffer .= q(<div class="box" id="resultstable">);
 	$buffer .= "<h2>$heading frequencies</h2>\n";
@@ -4611,7 +4480,6 @@ sub get_freq_table {
 	  : qw(G A L M F W K Q E S P V I C Y H R N D T -);
 	my %standard = map { $_ => 1 } @chars;
 	my %additional;
-
 	foreach my $counts ( values %$freqs ) {
 		foreach my $char ( keys %$counts ) {
 			$additional{$char} = 1 if !$standard{$char};
@@ -4638,8 +4506,9 @@ sub get_freq_table {
 		$buffer .= qq(<tr><td>$position</td>);
 		print $fh $position;
 		foreach my $char (@chars) {
-			my $count = $counts->{$char} // 0;
-			$buffer .= qq(<td>$count</td>);
+			my $count           = $counts->{$char} // 0;
+			my $formatted_count = BIGSdb::Utils::commify($count);
+			$buffer .= qq(<td>$formatted_count</td>);
 			print $fh "\t$count";
 		}
 		foreach my $char (@chars) {
@@ -4652,7 +4521,10 @@ sub get_freq_table {
 		print $fh qq(\n);
 	}
 	$buffer .= q(</tbody></table></div></div>);
-	close $fh;
+	if ( !close $fh ) {
+		$logger->error("Can't close output file $filename: $!");
+		return ( $buffer, undef );
+	}
 	return ( $buffer, "$temp.txt" );
 }
 

@@ -2438,6 +2438,7 @@ subtest 'Sequence definition landscape retains inspection resource' => sub {
 };
 subtest 'Completed isolate alignment renders interactive Variation' => sub {
 	my ( $plugin, $alignment_id ) = make_acquired_alignment_plugin();
+	$plugin->{'config'}->{'tmp_dir'} = tempdir( CLEANUP => 1 );
 	my $manager = $plugin->{'jobManager'};
 	my $records = [
 		{ id => 'sequence_1', sequence => 'AAAA', weight => 9 },
@@ -2449,15 +2450,13 @@ subtest 'Completed isolate alignment renders interactive Variation' => sub {
 	  get_site_stats( [ map { +{ %$_, weight => 1 } } @$records ], { data_type => 'DNA' } );
 	my $task = $plugin->_get_authorised_alignment_job($alignment_id);
 	ok( $task, 'Alignment authorised' );
+
 	foreach my $weighting (qw(occurrences distinct_sequences)) {
 		$plugin->{'cgi'}->param( weighting => $weighting );
 		my $html = q();
 		my $success;
 		{
 			no warnings 'redefine';
-			local *BIGSdb::Plugins::LocusExplorer::_print_isolate_variation_downloads = sub {
-				return;
-			};
 			local *MockAsyncJobManager::get_job_data = sub {
 				my ( $self, $id, $key ) = @_;
 				die "Unexpected resource decoding: $key"
@@ -2469,7 +2468,11 @@ subtest 'Completed isolate alignment renders interactive Variation' => sub {
 			$success = $plugin->_print_completed_isolate_alignment( $alignment_id, $task );
 		}
 		ok( $success, "Variation rendered for $weighting" );
-		like( $html, qr/locus_variation_landscape/x, "Interactive landscape rendered for $weighting" );
+		like( $html, qr/locus_variation_landscape/x,           "Interactive landscape rendered for $weighting" );
+		like( $html, qr/Detailed\ residue\ frequency\ table/x, "Detailed frequency table rendered for $weighting" );
+		like( $html, qr/Residue\ frequencies\ \(/x,            "Frequency download available for $weighting" );
+		my $sections = () = $html =~ /id="resultsfooter"/gx;
+		is( $sections, 1, 'Single Downloads section' );
 		unlike( $html, qr/isolate_variation_entropy/x, 'Interim chart no longer rendered' );
 		my ($json) = $html =~ m{<script\ type="application/json"\ class="variation_data">(.*?)</script>}sx;
 		my $data = decode_json($json);
@@ -4485,7 +4488,7 @@ subtest 'Isolate variation downloads combine statistics and sequence exports' =>
 		{
 			open( my $fh, '>', \$html ) or die $!;
 			local *STDOUT = $fh;
-			$plugin->_print_isolate_variation_downloads( $sites, 'occurrences', $exports );
+			$plugin->_print_isolate_variation_downloads( $sites, 'occurrences', $exports, $data_type );
 		}
 		my $sections = () = $html =~ /id="resultsfooter"/gx;
 		is( $sections, 1, "Single Downloads section for $operation" );
@@ -4501,6 +4504,8 @@ subtest 'Isolate variation downloads combine statistics and sequence exports' =>
 		} else {
 			like( $html, qr/export=allele_alignment"/x, 'Allele alignment download included' );
 		}
+		unlike( $html, qr/Detailed\ residue\ frequency\ table/x,
+			'No detailed frequency table for invariant alignment' );
 	}
 };
 subtest 'Isolate codon downloads combine statistics and sequence exports' => sub {
@@ -4608,5 +4613,129 @@ subtest 'Variation downloads include detailed residue frequencies' => sub {
 	is( $files, 6, 'All six downloads combined' );
 	like( $html, qr/Residue\ frequencies/x, 'Detailed frequencies included' );
 	like( $html, qr/Sequence\ alignment/x,  'Alignment download retained' );
+};
+subtest 'Isolate detailed frequencies respect analytical weighting' => sub {
+	my @cases = (
+		{
+			data_type => 'DNA',
+			operation => 'align',
+			residue   => 'G',
+			weighting => 'occurrences',
+			weights   => [ 9, 1 ],
+			percent   => 90
+		},
+		{
+			data_type => 'DNA',
+			operation => 'align',
+			residue   => 'G',
+			weighting => 'distinct_sequences',
+			weights   => [ 1, 1 ],
+			percent   => 50
+		},
+		{
+			data_type => 'peptide',
+			operation => 'align',
+			residue   => 'V',
+			weighting => 'occurrences',
+			weights   => [ 9, 1 ],
+			percent   => 90
+		},
+		{
+			data_type => 'peptide',
+			operation => 'translate',
+			residue   => 'V',
+			weighting => 'occurrences',
+			weights   => [ 9, 1 ],
+			percent   => 90
+		},
+		{
+			data_type => 'peptide',
+			operation => 'translate',
+			residue   => 'V',
+			weighting => 'distinct_sequences',
+			weights   => [ 3, 1 ],
+			percent   => 75
+		},
+		{
+			data_type => 'peptide',
+			operation => 'translate',
+			residue   => 'V',
+			weighting => 'distinct_proteins',
+			weights   => [ 1, 1 ],
+			percent   => 50
+		}
+	);
+	foreach my $case (@cases) {
+		my $plugin  = make_versioned_isolate_plugin();
+		my $tmp_dir = tempdir( CLEANUP => 1 );
+		$plugin->{'config'}->{'tmp_dir'} = $tmp_dir;
+		my $records = [
+			{
+				id       => 'group_1',
+				sequence => 'AA',
+				weight   => $case->{'weights'}->[0]
+			},
+			{
+				id       => 'group_2',
+				sequence => $case->{'residue'} . 'A',
+				weight   => $case->{'weights'}->[1]
+			}
+		];
+		my $sites   = get_site_stats( $records, { data_type => $case->{'data_type'} } );
+		my $exports = $plugin->_get_isolate_export_files( 'BIGSdb_12345', 'BIGSdb_67890', $case->{'operation'}, 1 );
+		my $original_count = scalar @$exports;
+		my $html           = q();
+		{
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_print_isolate_variation_downloads( $sites, $case->{'weighting'}, $exports, $case->{'data_type'} );
+		}
+		my $description = join ' ', @{$case}{qw(data_type operation weighting)};
+		like( $html, qr/Detailed\ residue\ frequency\ table/x, "Detailed table rendered: $description" );
+		my $sections = () = $html =~ /id="resultsfooter"/gx;
+		is( $sections, 1, 'Single Downloads section' );
+		my $file_count = () = $html =~ /class="file_output"/gx;
+		is(
+			$file_count,
+			$case->{'operation'} eq 'translate' ? 8 : 6,
+			'Frequency download included with existing downloads'
+		);
+		is( scalar @$exports, $original_count, 'Original export descriptors unchanged' );
+		my ($filename) = $html =~ m{href="/tmp/([^"]+)"[^>]*>Residue\ frequencies\ \([^)]*\)</a>}x;
+		ok( defined $filename, 'Frequency download filename retrieved' );
+		next if !defined $filename;
+		open( my $fh, '<', "$tmp_dir/$filename" ) or die $!;
+		my @lines = <$fh>;
+		close $fh;
+		chomp @lines;
+		is( scalar @lines, 2, 'Header and one polymorphic position only' );
+		my @columns = split /\t/x, $lines[0], -1;
+		my @values  = split /\t/x, $lines[1], -1;
+		my %row;
+		@row{@columns} = @values;
+		is( $row{'Position'},           1,                       'Correct polymorphic position' );
+		is( $row{'A'},                  $case->{'weights'}->[0], 'Correct weighted residue count' );
+		is( $row{ $case->{'residue'} }, $case->{'weights'}->[1], 'Correct alternative residue count' );
+		cmp_ok( $row{'%A'}, '==', $case->{'percent'}, "Correct weighted percentage: $description" );
+		cmp_ok(
+			$row{ '%' . $case->{'residue'} },
+			'==',
+			100 - $case->{'percent'},
+			'Correct alternative residue percentage'
+		);
+	}
+};
+subtest 'Invalid frequency table inputs rejected' => sub {
+	my $plugin = make_plugin();
+
+	foreach my $freqs ( undef, [], {} ) {
+		my ( $html, $filename ) =
+		  $plugin->get_freq_table(
+			$freqs, { data_type => 'DNA' }
+		  );
+
+		ok( !defined $html,     'No frequency table generated' );
+		ok( !defined $filename, 'No frequency file generated' );
+	}
 };
 done_testing;

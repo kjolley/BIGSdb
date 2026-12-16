@@ -6,21 +6,9 @@ use Test::More;
 use File::Temp qw(tempdir);
 use Storable   qw(dclone);
 use BIGSdb::Plugins::LocusExplorer;
-use BIGSdb::Plugins::Polymorphisms;
-{
-
-	package MockLocusDatastore;
-
-	sub get_locus_info {
-		my ($self) = @_;
-		return { data_type => $self->{'data_type'} };
-	}
-}
+use BIGSdb::SequenceAnalysis qw(get_site_stats);
 my $tmp_dir = tempdir( CLEANUP => 1 );
-my $plugin  = bless {
-	datastore => bless( { data_type => 'DNA' }, 'MockLocusDatastore' ),
-	config    => { tmp_dir => $tmp_dir }
-  },
+my $plugin  = bless { config => { tmp_dir => $tmp_dir } },
   'BIGSdb::Plugins::LocusExplorer';
 
 sub get_tsv_rows {
@@ -31,38 +19,47 @@ sub get_tsv_rows {
 	chomp @lines;
 	return [ map { [ split /\t/x, $_, -1 ] } @lines ];
 }
+
+sub get_freqs {
+	my ( $sequences, $data_type ) = @_;
+	my $records = [ map { +{ sequence => $_ } } @$sequences ];
+	my $sites   = get_site_stats( $records, { data_type => $data_type // 'DNA' } );
+	return $plugin->_get_polymorphic_site_counts($sites);
+}
 subtest 'Invariant alignment' => sub {
-	my ( $html, $freqs ) =
-	  $plugin->get_snp_schematic( 'test', [qw(ACGT ACGT)], undef, 100 );
-	like( $html, qr/0 polymorphic sites found/, 'No polymorphic sites' );
-	ok( !defined $freqs, 'No frequency hash' );
-	my ($table) = $plugin->get_freq_table( $freqs, { data_type => 'DNA' } );
-	ok( !defined $table, 'No frequency table' );
+	my $freqs = get_freqs( [qw(ACGT ACGT)] );
+	is_deeply( $freqs, {}, 'No polymorphic sites' );
+	my ( $table, $filename ) =
+	  $plugin->get_freq_table( $freqs, { data_type => 'DNA' } );
+	ok( !defined $table,    'No frequency table' );
+	ok( !defined $filename, 'No frequency download' );
 };
 subtest 'Biallelic site' => sub {
-	my ( $html, $freqs ) =
-	  $plugin->get_snp_schematic( 'test', [qw(ACGT AGGT AGGT)], undef, 100 );
+	my $freqs = get_freqs( [qw(ACGT AGGT AGGT)] );
 	is_deeply( $freqs, { 2 => { C => 1, G => 2 } }, 'Correct counts at polymorphic site' );
-	like( $html, qr/1 polymorphic site found/, 'Correct polymorphic site count' );
 };
 subtest 'Multiallelic site' => sub {
-	my ( undef, $freqs ) =
-	  $plugin->get_snp_schematic( 'test', [qw(ACGT CCGT GCGT TCGT)], undef, 100 );
+	my $freqs = get_freqs( [qw(ACGT CCGT GCGT TCGT)] );
 	is_deeply( $freqs, { 1 => { A => 1, C => 1, G => 1, T => 1 } }, 'All four nucleotides represented' );
 };
 subtest 'Case normalisation' => sub {
-	my ( undef, $freqs ) =
-	  $plugin->get_snp_schematic( 'test', [qw(acgt ACGT aGgt)], undef, 100 );
+	my $freqs = get_freqs( [qw(acgt ACGT aGgt)] );
 	is_deeply( $freqs, { 2 => { C => 2, G => 1 } }, 'Case does not create additional polymorphisms' );
 };
-subtest 'Deterministic ordering' => sub {
-	my ($html) =
-	  $plugin->get_snp_schematic( 'test', [qw(T G C A)], undef, 100 );
-	like( $html, qr{>A</span>.*>C</span>.*>G</span>.*>T</span>}sx, 'Equal counts ordered alphabetically' );
+subtest 'Deterministic frequency table ordering' => sub {
+	my $freqs = {
+		10 => { A => 1, G => 1 },
+		2  => { C => 1, T => 1 },
+		1  => { A => 1, C => 1 }
+	};
+	my ( undef, $filename ) =
+	  $plugin->get_freq_table( $freqs, { data_type => 'DNA' } );
+	my $rows = get_tsv_rows($filename);
+	shift @$rows;
+	is_deeply( [ map { $_->[0] } @$rows ], [ 1, 2, 10 ], 'Alignment positions sorted numerically' );
 };
 subtest 'Ambiguous residues and denominators' => sub {
-	my ( undef, $freqs ) =
-	  $plugin->get_snp_schematic( 'test', [qw(ACGT NCGT GCGT ATGT)], undef, 100 );
+	my $freqs = get_freqs( [qw(ACGT NCGT GCGT ATGT)] );
 	is_deeply(
 		$freqs,
 		{
@@ -87,8 +84,7 @@ subtest 'Ambiguous residues and denominators' => sub {
 	cmp_ok( $rows->[2]->[10], '==', 25, 'T percentage at position 2' );
 };
 subtest 'Alignment gaps' => sub {
-	my ( undef, $freqs ) =
-	  $plugin->get_snp_schematic( 'test', [qw(ACGT A-GT A-GT)], undef, 100 );
+	my $freqs = get_freqs( [qw(ACGT A-GT A-GT)] );
 	is_deeply( $freqs, { 2 => { C => 1, '-' => 2 } }, 'Gaps retained in polymorphic site counts' );
 	my ( undef, $filename ) =
 	  $plugin->get_freq_table( $freqs, { data_type => 'DNA' } );
@@ -96,8 +92,7 @@ subtest 'Alignment gaps' => sub {
 	cmp_ok( $rows->[1]->[10], '==', 66.67, 'Gap percentage' );
 };
 subtest 'Entirely ambiguous polymorphic position' => sub {
-	my ( undef, $freqs ) =
-	  $plugin->get_snp_schematic( 'test', [qw(N R Y)], undef, 100 );
+	my $freqs = get_freqs( [qw(N R Y)] );
 	my ( $html, $filename ) =
 	  $plugin->get_freq_table( $freqs, { data_type => 'DNA' } );
 	ok( defined $html, 'Table generated without division by zero' );
@@ -109,9 +104,7 @@ subtest 'Entirely ambiguous polymorphic position' => sub {
 	);
 };
 subtest 'Peptide sequences and stop characters' => sub {
-	$plugin->{'datastore'}->{'data_type'} = 'peptide';
-	my ( undef, $freqs ) =
-	  $plugin->get_snp_schematic( 'test', [qw(MAK MA* MAX)], undef, 100 );
+	my $freqs = get_freqs( [qw(MAK MA* MAX)], 'peptide' );
 	is_deeply( $freqs, { 3 => { K => 1, '*' => 1, X => 1 } }, 'Stop and ambiguous amino acid retained' );
 	my ( $html, $filename ) =
 	  $plugin->get_freq_table( $freqs, { data_type => 'peptide' } );
@@ -123,20 +116,27 @@ subtest 'Peptide sequences and stop characters' => sub {
 		[qw(G A L M F W K Q E S P V I C Y H R N D T -)],
 		'Original amino acid column order preserved'
 	);
-	$plugin->{'datastore'}->{'data_type'} = 'DNA';
 };
-subtest 'Polymorphisms inheritance' => sub {
-	my $polymorphisms = bless {
-		datastore => $plugin->{'datastore'},
-		config    => $plugin->{'config'}
-	  },
-	  'BIGSdb::Plugins::Polymorphisms';
-	my ( undef, $freqs ) =
-	  $polymorphisms->get_snp_schematic( 'test', [qw(A A A G)], undef, 100 );
-	is_deeply( $freqs, { 1 => { A => 3, G => 1 } }, 'Repeated observations retained by inherited method' );
+subtest 'Weighted sequence occurrences' => sub {
+	my $records = [ { sequence => 'A', weight => 3 }, { sequence => 'G', weight => 1 } ];
+	my $sites   = get_site_stats( $records, { data_type => 'DNA' } );
+	my $freqs   = $plugin->_get_polymorphic_site_counts($sites);
+	is_deeply( $freqs, { 1 => { A => 3, G => 1 } }, 'Repeated occurrences retained without duplicating sequences' );
 	my ( undef, $filename ) =
-	  $polymorphisms->get_freq_table( $freqs, { data_type => 'DNA' } );
+	  $plugin->get_freq_table( $freqs, { data_type => 'DNA' } );
 	my $rows = get_tsv_rows($filename);
-	cmp_ok( $rows->[1]->[6], '==', 75, 'Repeated observation percentage' );
+	cmp_ok( $rows->[1]->[6], '==', 75, 'Weighted A percentage' );
+	cmp_ok( $rows->[1]->[8], '==', 25, 'Weighted G percentage' );
+};
+subtest 'Large occurrence counts formatted only in HTML' => sub {
+	my $freqs = { 1 => { A => 90_000, G => 10_000 } };
+	my ( $html, $filename ) =
+	  $plugin->get_freq_table( $freqs, { data_type => 'DNA' } );
+	like( $html, qr{<td>90,000</td>}x, 'Large count commified' );
+	like( $html, qr{<td>10,000</td>}x, 'Second count commified' );
+	my $rows = get_tsv_rows($filename);
+	is( $rows->[1]->[1], 90_000, 'Raw numerical count in TSV' );
+	is( $rows->[1]->[3], 10_000, 'Second raw numerical count in TSV' );
+	cmp_ok( $rows->[1]->[6], '==', 90, 'Correct weighted percentage' );
 };
 done_testing;
