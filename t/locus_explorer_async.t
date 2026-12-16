@@ -3236,6 +3236,12 @@ subtest 'Isolate membership panel exposes only supported controls' => sub {
 	like( $html, qr/variation_inspection_copy/x,       'Displayed ID copy available' );
 	like( $html, qr/variation_copy_all_members/x,      'Complete membership copying available' );
 	like( $html, qr/variation_inspection_sequences/x,  'View matching sequences action available' );
+	like( $html, qr/variation_analyse_isolates/x,      'Isolate subset analysis action available' );
+	like(
+		$html,
+		qr/Subset\ analysis\ includes\ all\ eligible\ allele\ designations/x,
+		'Subset acquisition semantics explained'
+	);
 
 	foreach
 	  my $class (qw(variation_copy_all variation_analyse_alleles variation_inspection_profiles variation_site_link))
@@ -3700,7 +3706,7 @@ subtest 'Isolate nucleotide window requires allele provenance' => sub {
 };
 subtest 'Isolate Sequence Explorer endpoints require authorisation' => sub {
 	my $plugin = make_versioned_isolate_plugin();
-	foreach my $function (qw(sequenceWindow groupMembers)) {
+	foreach my $function (qw(sequenceWindow groupMembers matchingGroupMembers)) {
 		my $json = q();
 		{
 			no warnings 'redefine';
@@ -3734,16 +3740,16 @@ subtest 'Isolate Sequence Explorer exposes appropriate selection controls' => su
 		like( $html, qr/sequence_membership_type/x,    'Group membership selector rendered' );
 		like( $html, qr/value="alleles"/x,             'Explicit allele selection available' );
 		unlike( $html, qr/value="sequences"/x, 'Internal nucleotide sequence selection not offered' );
-		like( $html, qr/class="sequence_sort"/x, 'Sorting selector rendered' );
 		if ( $operation eq 'align' ) {
+			like( $html, qr/class="sequence_sort"/x, 'Allele sorting selector rendered' );
 			like(
 				$html,
 				qr/<option\ value="identifier"\ selected>Allele\ identifier<\/option>/x,
 				'Allele identifier sorting selected by default'
 			);
+			like( $html, qr/Frequency\ \(highest\ first\)/x, 'Frequency sorting available' );
 		} else {
-			like( $html, qr/<option\ value="frequency"\ selected>/x, 'Protein frequency sorting selected by default' );
-			like( $html, qr/Protein\ group\ identifier/x,            'Protein identifier sorting available' );
+			unlike( $html, qr/class="sequence_sort"/x, 'Redundant protein sorting selector not rendered' );
 		}
 	}
 };
@@ -3995,5 +4001,159 @@ subtest 'Sequence definition Sequence Explorer ordering controls unchanged' => s
 		$plugin->_print_sequence_explorer(100);
 	}
 	unlike( $html, qr/class="sequence_sort"/x, 'Isolate-specific sorting control not rendered' );
+};
+subtest 'Complete isolate allele group membership' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( group_id        => 'sequence_1' );
+	$q->param( membership_type => 'isolates' );
+	$q->param( limit           => 1 );
+	$q->param( offset          => 1 );
+	my $page = $plugin->_get_isolate_group_members($resource);
+	is_deeply( $page->{'ids'}, [2], 'Ordinary membership paginated' );
+	my $all = $plugin->_get_isolate_group_membership($resource);
+	is( $all->{'status'},   'ok',         'Complete membership retrieved' );
+	is( $all->{'locus'},    'test_locus', 'Locus retained for subset analysis' );
+	is( $all->{'group_id'}, 'sequence_1', 'Group identifier retained' );
+	is( $all->{'total'},    3,            'Three matching isolates' );
+	is_deeply( $all->{'ids'}, [ 1, 2, 3 ], 'All matching isolates returned regardless of pagination' );
+	ok( !exists $all->{'offset'}, 'No pagination offset' );
+	ok( !exists $all->{'limit'},  'No pagination limit' );
+	$q->param( membership_type => 'alleles' );
+	$all = $plugin->_get_isolate_group_membership($resource);
+	is_deeply( $all->{'ids'}, [ '1', '2' ], 'Complete distinct allele membership returned' );
+};
+subtest 'Complete isolate protein group membership' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_translation_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( group_id        => 'protein_1' );
+	$q->param( membership_type => 'isolates' );
+	$q->param( limit           => 1 );
+	$q->param( offset          => 2 );
+	my $all = $plugin->_get_isolate_group_membership($resource);
+	is( $all->{'operation'},        'translate',  'Translation operation retained' );
+	is( $all->{'locus'},            'test_locus', 'Locus retained' );
+	is( $all->{'protein_count'},    1,            'One protein group' );
+	is( $all->{'sequence_count'},   2,            'Two nucleotide sequences' );
+	is( $all->{'occurrence_count'}, 5,            'Five occurrences' );
+	is_deeply( $all->{'ids'}, [ 1, 2, 3, 4 ], 'Complete isolate membership deduplicated across sequences' );
+	$q->param( membership_type => 'alleles' );
+	$all = $plugin->_get_isolate_group_membership($resource);
+	is_deeply( $all->{'ids'}, [ '1', '2', '3' ], 'Complete allele membership resolved from protein group' );
+};
+subtest 'Large complete group membership is not truncated' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$resource->{'records'} = [
+		{
+			id       => 'sequence_1',
+			sequence => 'AAAA',
+			weight   => 100_000
+		}
+	];
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} = {
+		sequence_1 => [
+			map { { isolate_id => $_, allele_id => '1' } } 1 .. 100_000
+		]
+	};
+	my $q = $plugin->{'cgi'};
+	$q->param( group_id        => 'sequence_1' );
+	$q->param( membership_type => 'isolates' );
+	$q->param( limit           => 50 );
+	my $page = $plugin->_get_isolate_group_members($resource);
+	is( scalar @{ $page->{'ids'} }, 50, 'Ordinary membership remains paginated' );
+	my $all = $plugin->_get_isolate_group_membership($resource);
+	is( $all->{'total'},           100_000, 'Complete membership count' );
+	is( scalar @{ $all->{'ids'} }, 100_000, 'Complete membership returned' );
+	is( $all->{'ids'}->[0],        1,       'First isolate identifier' );
+	is( $all->{'ids'}->[-1],       100_000, 'Final isolate identifier' );
+};
+subtest 'Invalid complete group membership requests rejected' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( group_id => 'missing_group' );
+	ok( !$plugin->_get_isolate_group_membership($resource), 'Unknown group rejected' );
+	$q->param( group_id        => 'sequence_1' );
+	$q->param( membership_type => 'invalid' );
+	ok( !$plugin->_get_isolate_group_membership($resource), 'Invalid membership type rejected' );
+	$q->param( membership_type => 'isolates' );
+	$q->param( pos             => 1 );
+	$q->param( residue         => 'A' );
+	ok( !$plugin->_get_isolate_group_membership($resource), 'Group request cannot include residue selection' );
+	ok( !$plugin->_get_all_isolate_site_members($resource), 'Residue request cannot include group selection' );
+};
+subtest 'Complete group membership endpoint dispatch' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( group_id        => 'sequence_1' );
+	$q->param( membership_type => 'isolates' );
+	$q->param( limit           => 1 );
+	my $json = q();
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::LocusExplorer::_get_inspection_resource = sub {
+			return $resource;
+		};
+		open( my $fh, '>', \$json ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_sequence_inspection('matchingGroupMembers');
+	}
+	my $result = decode_json($json);
+	is( $result->{'status'}, 'ok', 'Complete group endpoint available' );
+	is_deeply( $result->{'ids'}, [ 1, 2, 3 ], 'Endpoint returns complete group membership' );
+	is( $result->{'locus'}, 'test_locus', 'Locus included in response' );
+};
+subtest 'Complete isolate group endpoint unavailable for sequence definitions' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	delete $resource->{'dataset_type'};
+	my $json = q();
+	{
+		no warnings 'redefine';
+		local *BIGSdb::Plugins::LocusExplorer::_get_inspection_resource = sub {
+			return $resource;
+		};
+		open( my $fh, '>', \$json ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_sequence_inspection('matchingGroupMembers');
+	}
+	my $result = decode_json($json);
+	is( $result->{'status'}, 'invalid', 'Isolate group endpoint rejected for sequence definition resource' );
+};
+subtest 'Complete residue membership provides isolate subset selection' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  make_isolate_inspection_membership();
+	my $q = $plugin->{'cgi'};
+	$q->param( pos             => 1 );
+	$q->param( residue         => 'A' );
+	$q->param( membership_type => 'isolates' );
+	my $result = $plugin->_get_all_isolate_site_members($resource);
+	is( $result->{'locus'},           'test_locus', 'Subset locus retained' );
+	is( $result->{'operation'},       'align',      'Subset operation retained' );
+	is( $result->{'membership_type'}, 'isolates',   'Isolate identifiers requested' );
+	is_deeply( $result->{'ids'}, [ 1, 2, 3, 4 ], 'Complete deduplicated isolate subset returned' );
+	is( join( "\n", @{ $result->{'ids'} } ), "1\n2\n3\n4", 'Identifiers suitable for custom isolate selection' );
+};
+subtest 'Complete group membership uses JSON response' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'cgi'}->param( function => 'matchingGroupMembers' );
+	my $values = $plugin->get_initiation_values;
+	is( $values->{'type'}, 'json', 'JSON response selected' );
+	ok( $values->{'noCache'},           'Membership response not cached' );
+	ok( !exists $values->{'pluginCSS'}, 'No stylesheet declaration' );
 };
 done_testing;

@@ -2099,14 +2099,10 @@ sub _print_variation_landscape {
 }
 
 sub _print_sequence_sort_control {
-	my ( $self, $options ) = @_;
-	my $translated          = $options->{'operation'} eq 'translate';
-	my $identifier_label    = $translated ? 'Protein group identifier' : 'Allele identifier';
-	my $identifier_selected = $translated ? q()                        : ' selected';
-	my $frequency_selected  = $translated ? ' selected'                : q();
+	my ($self) = @_;
 	say q(<label>Sort by <select class="sequence_sort">);
-	say qq(<option value="identifier"$identifier_selected>$identifier_label</option>);
-	say qq(<option value="frequency"$frequency_selected>Frequency (highest first)</option>);
+	say q(<option value="identifier" selected>Allele identifier</option>);
+	say q(<option value="frequency">Frequency (highest first)</option>);
 	say q(</select></label>);
 	return;
 }
@@ -2128,8 +2124,8 @@ sub _print_sequence_explorer {
 	say q(<option value="proteins" hidden>Selected protein groups</option>);
 	say q(</select></label>);
 
-	if ( $options->{'isolate_dataset'} ) {
-		$self->_print_sequence_sort_control($options);
+	if ( $options->{'isolate_dataset'} && $options->{'operation'} eq 'align' ) {
+		$self->_print_sequence_sort_control;
 	}
 	say q(<label>Window <select class="sequence_width">);
 	foreach my $width (qw(25 50 100 200)) {
@@ -2468,7 +2464,12 @@ sub _print_isolate_membership_panel {
 	say q(<button type="button" class="button le_button variation_inspection_sequences" disabled>)
 	  . q(<span class="fas fa-align-left" aria-hidden="true"></span> )
 	  . q(View matching sequences</button>);
+	say q(<button type="button" class="small_submit le_button variation_analyse_isolates" disabled>)
+	  . q(<span class="fas fa-chart-line" aria-hidden="true"></span> )
+	  . q(Analyse matching isolates</button>);
 	say q(</div>);
+	say q(<p class="comment">Subset analysis includes all eligible allele designations )
+	  . q(for the selected locus in the matching isolates.</p>);
 	say q(<p class="variation_copy_status" role="status"></p>);
 	say q(</div></details>);
 	return;
@@ -4741,7 +4742,7 @@ sub _get_job_alignment_resource {
 sub _is_inspection_function {
 	my ( $self, $function ) = @_;
 	return scalar grep { $_ eq $function } qw(siteMembers proteinMembers sequenceWindow siteProfiles
-	  siteProfileMembers matchingAlleles matchingMembers groupMembers);
+	  siteProfileMembers matchingAlleles matchingMembers groupMembers matchingGroupMembers);
 }
 
 sub _sequence_inspection {
@@ -4758,10 +4759,11 @@ sub _sequence_inspection {
 	}
 	if ( ( $resource->{'dataset_type'} // q() ) eq 'isolate_sequences' ) {
 		my %handlers = (
-			siteMembers     => sub { $self->_get_isolate_site_members($resource) },
-			matchingMembers => sub { $self->_get_all_isolate_site_members($resource) },
-			sequenceWindow  => sub { $self->_get_sequence_window($resource) },
-			groupMembers    => sub { $self->_get_isolate_group_members($resource) }
+			siteMembers          => sub { $self->_get_isolate_site_members($resource) },
+			matchingMembers      => sub { $self->_get_all_isolate_site_members($resource) },
+			sequenceWindow       => sub { $self->_get_sequence_window($resource) },
+			groupMembers         => sub { $self->_get_isolate_group_members($resource) },
+			matchingGroupMembers => sub { $self->_get_isolate_group_membership($resource) }
 		);
 		my $handler  = $handlers{$function};
 		my $response = $handler ? $handler->() : undef;
@@ -5170,6 +5172,7 @@ sub _get_matching_isolate_membership {
 
 sub _get_isolate_site_membership {
 	my ( $self, $resource ) = @_;
+	return if defined scalar $self->{'cgi'}->param('group_id');
 	my $operation = $resource->{'operation'};
 	return if $operation ne 'align' && $operation ne 'translate';
 	my $site = $self->_get_inspection_site($resource);
@@ -5184,7 +5187,10 @@ sub _get_isolate_site_membership {
 
 sub _get_isolate_group_membership {
 	my ( $self, $resource ) = @_;
-	my $group_id = $self->{'cgi'}->param('group_id');
+	my $q = $self->{'cgi'};
+	return if defined scalar $q->param('pos');
+	return if defined scalar $q->param('residue');
+	my $group_id = $q->param('group_id');
 	return if !defined $group_id;
 	return if length $group_id > 100;
 	my @matching = grep { $_->{'id'} eq $group_id } @{ $resource->{'records'} };
@@ -5221,6 +5227,7 @@ sub _get_isolate_membership_response {
 	my $result = {
 		status           => 'ok',
 		dataset_type     => 'isolate_sequences',
+		locus            => $resource->{'locus'},
 		operation        => $operation,
 		membership_type  => $type,
 		isolate_count    => scalar @{ $members->{'isolate_ids'} },

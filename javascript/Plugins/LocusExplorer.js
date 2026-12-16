@@ -319,6 +319,7 @@ var BIGSdbLocusExplorer = (function() {
         this.sequenceSelectionMode = 'all';
         this.sequenceCustomIds = [];
         this.sequenceProteinRequest = null;
+        this.groupMembershipActionRequest = null;
         this.profileMembersRequest = null;
         this.matchingAllelesRequest = null;
         this.bindControls();
@@ -1802,7 +1803,12 @@ var BIGSdbLocusExplorer = (function() {
             });
         this.$root.find('.variation_copy_all_members')
             .on('click', function() {
-                self.copyAllMatchingMembers();
+                self.performSiteMembershipAction('copy');
+            });
+
+        this.$root.find('.variation_analyse_isolates')
+            .on('click', function() {
+                self.performSiteMembershipAction('analyse');
             });
     };
 
@@ -1871,10 +1877,6 @@ var BIGSdbLocusExplorer = (function() {
                 ? 'Updating membership...'
                 : 'Retrieving matching sequences...');
 
-        this.$root.find(
-            '.variation_inspection_copy, ' +
-            '.variation_inspection_profiles'
-        ).prop('disabled', true);
 
         this.$root.find('.variation_inspect_residue')
             .attr('aria-pressed', 'false')
@@ -1894,7 +1896,9 @@ var BIGSdbLocusExplorer = (function() {
         this.$root.find(
             '.variation_inspection_copy, ' +
             '.variation_inspection_profiles, ' +
-            '.variation_copy_all_members'
+            '.variation_copy_all_members, ' +
+            '.variation_inspection_sequences, ' +
+            '.variation_analyse_isolates'
         ).prop('disabled', true);
         const parameters = {
             pos: state.position,
@@ -2095,6 +2099,14 @@ var BIGSdbLocusExplorer = (function() {
             'Copy all ' + result.total.toLocaleString() +
             ' matching ' + unit + ' identifiers'
         ).prop('disabled', !result.total);
+
+        this.$root.find('.variation_analyse_isolates')
+            .attr(
+                'title',
+                'Analyse ' + result.isolate_count.toLocaleString() +
+                ' matching isolates'
+            )
+            .prop('disabled', !result.isolate_count);
 
         this.displayedIds = result.ids.slice();
 
@@ -2808,63 +2820,107 @@ var BIGSdbLocusExplorer = (function() {
         ).prop('disabled', !result.allele_count);
     };
 
-    Landscape.prototype.copyAllMatchingMembers = function() {
+    Landscape.prototype.performSiteMembershipAction = function(action) {
         const self = this;
         const state = this.inspection;
 
-        if (!state ||
-            !this.isIsolateDataset() ||
-            !this.canInspect() ||
-            this.matchingAllelesRequest) {
+        if (!state || this.inspectionRequest) {
             return;
         }
 
-        const type = this.$root.find(
-            '.variation_membership_type'
-        ).val() || 'isolates';
+        const type = action === 'analyse'
+            ? 'isolates'
+            : this.$root.find('.variation_membership_type').val();
 
-        const unit = type === 'isolates'
-            ? 'isolate'
-            : 'allele';
+        const $status = this.$root.find('.variation_copy_status');
 
-        const $button = this.$root.find(
-            '.variation_copy_all_members'
-        );
-
-        const $status = this.$root.find(
-            '.variation_copy_status'
-        );
-
-        $button.prop('disabled', true);
-
-        $status.text(
-            'Retrieving all matching ' +
-            unit + ' identifiers...'
-        );
-
-        const request = this.requestInspection(
-            'matchingMembers',
-            {
+        this.performIsolateMembershipAction({
+            action: action,
+            endpoint: 'matchingMembers',
+            parameters: {
                 pos: state.position,
                 residue: state.residue,
                 membership_type: type
+            },
+            requestKey: 'matchingAllelesRequest',
+            $status: $status,
+            $buttons: this.$root.find(
+                '.variation_copy_all_members, ' +
+                '.variation_analyse_isolates'
+            ),
+            isCurrent: function() {
+                return self.inspection === state &&
+                    $status[0].isConnected;
             }
+        });
+    };
+
+    Landscape.prototype.performIsolateMembershipAction = function(options) {
+        const self = this;
+        const action = options.action;
+        const parameters = options.parameters;
+        const key = options.requestKey;
+        const $status = options.$status;
+        const $buttons = options.$buttons;
+        const isCurrent = options.isCurrent;
+
+        if (!this.isIsolateDataset() ||
+            !this.canInspect() ||
+            !isCurrent() ||
+            this[key]) {
+            return;
+        }
+
+        if (action !== 'copy' && action !== 'analyse') {
+            return;
+        }
+
+        const type = parameters.membership_type;
+
+        if (type !== 'isolates' && type !== 'alleles') {
+            return;
+        }
+
+        if (action === 'analyse' && type !== 'isolates') {
+            return;
+        }
+
+        const unit = type === 'isolates' ? 'isolate' : 'allele';
+
+        $buttons.prop('disabled', true);
+
+        $status.text(
+            'Retrieving all matching ' + unit + ' identifiers...'
         );
 
-        this.matchingAllelesRequest = request;
+        const request = this.requestInspection(
+            options.endpoint, parameters
+        );
+
+        this[key] = request;
 
         request.done(function(result) {
-            if (self.matchingAllelesRequest !== request ||
-                self.inspection !== state) {
+            if (self[key] !== request || !isCurrent()) {
                 return;
             }
 
-            if (result.status !== 'ok' ||
+            const matchesSelection = result &&
+                (parameters.group_id !== undefined
+                    ? result.group_id === parameters.group_id
+                    : result.position === parameters.pos &&
+                    result.residue === parameters.residue);
+
+            if (!result ||
+                result.status !== 'ok' ||
+                result.dataset_type !== 'isolate_sequences' ||
+                result.locus !== self.data.resource.locus ||
+                result.operation !== self.data.resource.operation ||
                 result.membership_type !== type ||
+                !matchesSelection ||
                 !Array.isArray(result.ids) ||
                 result.ids.length !== result.total) {
                 $status.text(
-                    result.message ||
+                    (result && result.message) ||
                     'Complete membership is unavailable.'
                 );
                 return;
@@ -2877,14 +2933,19 @@ var BIGSdbLocusExplorer = (function() {
                 return;
             }
 
-            self.copyMatchingIds(
-                result.ids, $status, unit
-            );
+            if (action === 'analyse') {
+                self.applyMatchingIsolates(result, $status);
+            } else {
+                self.copyMatchingIds(
+                    result.ids, $status, unit, isCurrent
+                );
+            }
         });
 
         request.fail(function(xhr, status) {
             if (status !== 'abort' &&
-                self.matchingAllelesRequest === request) {
+                self[key] === request &&
+                isCurrent()) {
                 $status.text(
                     'Unable to retrieve matching ' +
                     unit + ' identifiers.'
@@ -2893,9 +2954,12 @@ var BIGSdbLocusExplorer = (function() {
         });
 
         request.always(function() {
-            if (self.matchingAllelesRequest === request) {
-                self.matchingAllelesRequest = null;
-                $button.prop('disabled', false);
+            if (self[key] === request) {
+                self[key] = null;
+
+                if (isCurrent()) {
+                    $buttons.prop('disabled', false);
+                }
             }
         });
     };
@@ -2989,43 +3053,55 @@ var BIGSdbLocusExplorer = (function() {
     };
 
     Landscape.prototype.copyMatchingIds = function(
-        ids, $status, unit
+        ids, $status, unit, isCurrent = function() { return true; }
     ) {
         const self = this;
         const text = ids.join('\n');
 
+        if (!isCurrent()) {
+            return;
+        }
+
+        function fallback() {
+            if (isCurrent()) {
+                self.showCopyFallback(text, $status, unit);
+            }
+        }
+
         if (!navigator.clipboard ||
             !navigator.clipboard.writeText) {
-            this.showCopyFallback(text, $status);
+            fallback();
             return;
         }
 
         navigator.clipboard.writeText(text).then(function() {
-            $status.text(
-                ids.length.toLocaleString() +
-                ' ' + unit + ' identifiers copied.'
-            );
-        }, function() {
-            self.showCopyFallback(text, $status);
-        });
+            if (isCurrent()) {
+                $status.text(
+                    ids.length.toLocaleString() +
+                    ' ' + unit + ' identifiers copied.'
+                );
+            }
+        }, fallback);
     };
 
     Landscape.prototype.copyMatchingAlleles = function(ids, $status) {
         this.copyMatchingIds(ids, $status, 'allele');
     };
 
-    Landscape.prototype.showCopyFallback = function(text, $status) {
+    Landscape.prototype.showCopyFallback = function(
+        text, $status, unit = 'allele'
+    ) {
         $status.empty();
 
         $('<span>').text(
-            'Select and copy the allele identifiers below.'
+            'Select and copy the ' + unit + ' identifiers below.'
         ).appendTo($status);
 
         const $textarea = $('<textarea>', {
             class: 'le_copy_fallback',
             rows: 5,
             readonly: true,
-            'aria-label': 'Matching allele identifiers'
+            'aria-label': 'Matching ' + unit + ' identifiers'
         }).val(text).appendTo($status);
 
         $textarea[0].focus();
@@ -3070,6 +3146,67 @@ var BIGSdbLocusExplorer = (function() {
         $analysis[0].click();
     };
 
+    Landscape.prototype.applyMatchingIsolates = function(result, $status) {
+        const $form = $('#locus_explorer_form');
+
+        if (!$form.length ||
+            $form.find('#le_database_type').val() !== 'isolates') {
+            $status.text(
+                'The isolate selection form is unavailable.'
+            );
+            return;
+        }
+
+        const locus = $form.find('#locus').val();
+
+        if ($form.find('#selection_locus').val() !== result.locus ||
+            (locus !== result.locus &&
+                locus !== 'cn_' + result.locus)) {
+            $status.text(
+                'The selected locus has changed. ' +
+                'Reload the analysis before applying this selection.'
+            );
+            return;
+        }
+
+        const $analysis = $form.find(
+            'button[name="analysis"][aria-current="page"]'
+        );
+
+        const expectedAnalysis = result.operation === 'translate'
+            ? 'translate'
+            : 'snp';
+
+        if ($analysis.val() !== expectedAnalysis) {
+            $status.text(
+                'The current analysis has changed. ' +
+                'Reload the analysis before applying this selection.'
+            );
+            return;
+        }
+
+        const $ids = $form.find('#isolate_paste_list');
+
+        if (!$ids.length) {
+            $status.text(
+                'The custom isolate selection field is unavailable.'
+            );
+            return;
+        }
+
+        $status.text(
+            'Analysing ' + result.ids.length.toLocaleString() +
+            ' matching isolates...'
+        );
+
+        $form.find('#selection').val('custom');
+        $ids.val(result.ids.join('\n'));
+
+        $form.find('#selection').trigger('change');
+        $ids.trigger('input');
+
+        $analysis[0].click();
+    };
 
     Landscape.prototype.renderProteinAlleleActions = function(
         $container, groupId
@@ -3250,37 +3387,28 @@ var BIGSdbLocusExplorer = (function() {
     };
 
     Landscape.prototype.copyInspectionIds = function() {
+        const self = this;
+        const state = this.inspection;
         const $status = this.$root.find('.variation_copy_status');
 
         if (!this.displayedIds.length) {
             return;
         }
 
-        const text = this.displayedIds.join('\n');
-
-        if (!navigator.clipboard ||
-            !navigator.clipboard.writeText) {
-            $status.text(
-                'Clipboard access is unavailable. Select and copy the displayed identifiers manually.'
-            );
-            return;
-        }
-
-        const count = this.displayedIds.length;
-
         const unit = this.isIsolateDataset() &&
             this.$root.find('.variation_membership_type').val() === 'isolates'
             ? 'isolate'
             : 'allele';
 
-        navigator.clipboard.writeText(text).then(function() {
-            $status.text(
-                count.toLocaleString() + ' ' +
-                unit + ' identifier(s) copied.'
-            );
-        }, function() {
-            $status.text('Unable to access the clipboard.');
-        });
+        this.copyMatchingIds(
+            this.displayedIds,
+            $status,
+            unit,
+            function() {
+                return self.inspection === state &&
+                    $status[0].isConnected;
+            }
+        );
     };
 
 
@@ -3699,6 +3827,16 @@ var BIGSdbLocusExplorer = (function() {
         this.updateSequenceExplorer();
     };
 
+    Landscape.prototype.cancelGroupMembershipAction = function() {
+        const request = this.groupMembershipActionRequest;
+
+        this.groupMembershipActionRequest = null;
+
+        if (request) {
+            request.abort();
+        }
+    };
+
     Landscape.prototype.closeSequenceProteinMembership = function() {
         const request = this.sequenceProteinRequest;
 
@@ -3717,7 +3855,11 @@ var BIGSdbLocusExplorer = (function() {
             '.sequence_protein_status,' +
             '.sequence_protein_actions'
         ).empty();
-        this.cancelMatchingAlleleRequest();
+        this.cancelGroupMembershipAction();
+
+        if (!this.isIsolateDataset()) {
+            this.cancelMatchingAlleleRequest();
+        }
     };
 
     Landscape.prototype.cancelMatchingAlleleRequest = function() {
@@ -3730,6 +3872,99 @@ var BIGSdbLocusExplorer = (function() {
         }
     };
 
+    Landscape.prototype.renderIsolateGroupActions = function(
+        $panel, result
+    ) {
+        const self = this;
+
+        const $container = $panel.find(
+            '.sequence_protein_actions'
+        ).empty();
+
+        const $actions = $('<div>', {
+            class: 'locus_variation_controls le_membership_actions'
+        }).appendTo($container);
+
+        const $status = $('<div>', {
+            class: 'protein_selection_status',
+            role: 'status'
+        }).appendTo($container);
+
+        const unit = result.membership_type === 'isolates'
+            ? 'isolate'
+            : 'allele';
+
+        const $copy = $('<button>', {
+            type: 'button',
+            class: 'button le_button'
+        }).text(
+            'Copy displayed ' + unit + ' IDs'
+        ).prop(
+            'disabled', !result.ids.length
+        );
+
+        const $copyAll = $('<button>', {
+            type: 'button',
+            class: 'button le_button'
+        }).text(
+            'Copy all matching ' + unit + ' IDs'
+        ).prop(
+            'disabled', !result.total
+        );
+
+        const $analyse = $('<button>', {
+            type: 'button',
+            class: 'small_submit le_button',
+            title: 'Analyse all eligible allele designations ' +
+                'in the matching isolates'
+        }).text(
+            'Analyse matching isolates'
+        ).prop(
+            'disabled', !result.isolate_count
+        );
+
+        $actions.append($copy, $copyAll, $analyse);
+
+        function isCurrent() {
+            return !$panel.prop('hidden') &&
+                $status[0].isConnected &&
+                $.contains($panel[0], $status[0]);
+        }
+
+        $copy.on('click', function() {
+            if (isCurrent()) {
+                self.copyMatchingIds(
+                    result.ids, $status, unit, isCurrent
+                );
+            }
+        });
+
+        function performAction(action) {
+            self.performIsolateMembershipAction({
+                action: action,
+                endpoint: 'matchingGroupMembers',
+                parameters: {
+                    group_id: result.group_id,
+                    membership_type: action === 'analyse'
+                        ? 'isolates'
+                        : result.membership_type
+                },
+                requestKey: 'groupMembershipActionRequest',
+                $status: $status,
+                $buttons: $copy.add($copyAll).add($analyse),
+                isCurrent: isCurrent
+            });
+        }
+
+        $copyAll.on('click', function() {
+            performAction('copy');
+        });
+
+        $analyse.on('click', function() {
+            performAction('analyse');
+        });
+    };
+
     Landscape.prototype.showIsolateGroupMembership = function(
         groupId, offset = 0, label = null
     ) {
@@ -3738,6 +3973,7 @@ var BIGSdbLocusExplorer = (function() {
         if (!this.isIsolateDataset() || !this.canInspect()) {
             return;
         }
+        this.cancelGroupMembershipAction();
 
         if (this.sequenceProteinRequest) {
             const previous = this.sequenceProteinRequest;
@@ -3780,10 +4016,11 @@ var BIGSdbLocusExplorer = (function() {
         $panel.find('.sequence_protein_heading')
             .text(displayLabel + ' — membership');
 
+        $panel.find('.sequence_protein_actions').empty();
+
         if (!sameGroup) {
             $members.empty();
             $navigation.empty();
-            $panel.find('.sequence_protein_actions').empty();
         }
 
         $status.text(
@@ -3862,6 +4099,7 @@ var BIGSdbLocusExplorer = (function() {
                     );
                 }
             );
+            self.renderIsolateGroupActions($panel, result);
         });
 
         request.fail(function(xhr, status) {
