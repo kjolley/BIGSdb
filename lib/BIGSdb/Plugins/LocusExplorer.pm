@@ -1912,8 +1912,16 @@ sub _print_variation_results {
 		next if keys %$counts < 2;
 		$freqs{ $site->{'position'} } = $counts;
 	}
+	my @files;
 	if ( keys %freqs ) {
-		my ( $buffer, undef ) = $self->get_freq_table( \%freqs, $locus_info );
+		my ( $buffer, $filename ) = $self->get_freq_table( \%freqs, $locus_info );
+		if ( defined $filename ) {
+			push @files,
+			  {
+				filename    => $filename,
+				description => 'Residue frequencies'
+			  };
+		}
 		if ($buffer) {
 			say q(<details class="locus_variation_details le_details">);
 			say q(<summary>);
@@ -1925,7 +1933,7 @@ sub _print_variation_results {
 			say q(</div></details>);
 		}
 	}
-	$self->_print_variation_downloads( $records, $sites, $data_type );
+	$self->_print_variation_downloads( $records, $sites, $data_type, \@files );
 	return;
 }
 
@@ -2469,6 +2477,9 @@ sub _print_selected_site_panel {
 	say q(<p class="comment variation_inspection_hint" hidden>)
 	  . q(Select a residue to inspect its allele or protein membership.</p>);
 	say q(<div class="variation_site_counts"></div>);
+	say q(<p><a class="button le_button variation_site_link" hidden>)
+	  . q(<span class="fas fa-external-link-alt" aria-hidden="true"></span> )
+	  . q(Open Site Explorer</a></p>);
 	return;
 }
 
@@ -2491,9 +2502,6 @@ sub _print_site_membership_panel {
 	  . q(Copy displayed IDs</button>);
 	say q(<div class="variation_protein_members" hidden></div>);
 	say q(<div class="variation_profile_results"></div>);
-	say q(<p><a class="variation_site_link" hidden>)
-	  . q(Open standalone Site Explorer )
-	  . q(<span class="fas fa-chevron-right" aria-hidden="true"></span></a></p>);
 	say q(</div></details>);
 	say q(<p class="variation_selection_status" role="status"></p>);
 	return;
@@ -2665,7 +2673,7 @@ sub _print_translation_downloads {
 }
 
 sub _print_variation_downloads {
-	my ( $self, $records, $sites, $data_type ) = @_;
+	my ( $self, $records, $sites, $data_type, $additional_files ) = @_;
 	return if !@$sites;
 	my $prefix      = BIGSdb::Utils::get_random();
 	my $fasta_files = $self->_get_variation_fasta_files( $prefix, $records, $sites, $data_type );
@@ -2681,7 +2689,7 @@ sub _print_variation_downloads {
 			rows     => $self->_get_variation_residue_rows($sites)
 		}
 	];
-	$self->_print_analysis_downloads( $fasta_files, $text_files );
+	$self->_print_analysis_downloads( $fasta_files, $text_files, $additional_files );
 	return;
 }
 
@@ -4075,7 +4083,6 @@ sub _site_explorer {
 		$site{$residue}++;
 		push @{ $allele{$residue} }, $record->{'id'};
 	}
-	my $td          = 1;
 	my $scheme_list = $self->{'datastore'}->run_query(
 		'SELECT id,name FROM schemes LEFT JOIN scheme_members ON '
 		  . 'scheme_id=schemes.id WHERE locus=? AND scheme_id IN (SELECT scheme_id FROM scheme_fields WHERE primary_key)',
@@ -4087,9 +4094,11 @@ sub _site_explorer {
 		push @schemes, $scheme->{'id'};
 		$desc{ $scheme->{'id'} } = $scheme->{'name'};
 	}
-	say q(<table class="resultstable"><tr><th>Base</th><th>Number of alleles</th><th>Percentage of alleles</th>);
+	say q(<div class="scrollable">);
+	say q(<table class="resultstable tablesorter"><thead><tr>)
+	  . q(<th>Residue</th><th>Number of alleles</th><th>Percentage of alleles</th>);
 	say qq(<th>$desc{$_} profiles</th>) foreach @schemes;
-	say q(</tr>);
+	say q(</tr></thead><tbody>);
 	foreach my $base ( sort { $site{$b} <=> $site{$a} } ( keys(%site) ) ) {
 		if ( $ENV{'MOD_PERL'} ) {
 			eval { $self->{'mod_perl_request'}->rflush };
@@ -4100,8 +4109,9 @@ sub _site_explorer {
 		  $locus_info->{'allele_id_format'} eq 'integer'
 		  ? sort { $a <=> $b } @allelelist
 		  : sort @allelelist;
-		my $pc = BIGSdb::Utils::decimal_place( ( ( $site{$base} / $seq_count ) * 100 ), 2 );
-		say qq(<tr class="td$td"><td>$base</td><td>$site{$base});
+		my $pc                = BIGSdb::Utils::decimal_place( ( ( $site{$base} / $seq_count ) * 100 ), 2 );
+		my $formatted_alleles = BIGSdb::Utils::commify( $site{$base} );
+		say qq(<tr><td>$base</td><td>$formatted_alleles);
 		if ( $site{$base} < 6 ) {
 			my $links = join ', ', map { $self->_get_allele_info_link( $locus, $_ ) } @sortedalleles;
 			say qq(<br />($links));
@@ -4112,10 +4122,13 @@ sub _site_explorer {
 			my $locus_name = $self->{'datastore'}->get_scheme_warehouse_locus_name( $scheme_id, $locus );
 			my $qry =
 			  "SELECT COUNT(*) FROM mv_scheme_$scheme_id " . "WHERE $locus_name IN (SELECT value FROM $temp_table)";
-			my $numSTs   = $self->{'datastore'}->run_query($qry);
-			my $totalSTs = $self->{'datastore'}->run_query("SELECT COUNT(*) FROM mv_scheme_$scheme_id");
-			print "<td>$numSTs / $totalSTs";
+			my $numSTs             = $self->{'datastore'}->run_query($qry);
+			my $totalSTs           = $self->{'datastore'}->run_query("SELECT COUNT(*) FROM mv_scheme_$scheme_id");
+			my $formatted_profiles = BIGSdb::Utils::commify($numSTs);
+			my $formatted_total    = BIGSdb::Utils::commify($totalSTs);
+			print "<td>$formatted_profiles / $formatted_total";
 			my $pcST;
+
 			if ( $totalSTs == 0 ) {
 				$pcST = '-';
 			} else {
@@ -4124,9 +4137,8 @@ sub _site_explorer {
 			say qq(<br />($pcST\%)</td>);
 		}
 		say q(</tr>);
-		$td = $td == 1 ? 2 : 1;
 	}
-	say q(</table></div>);
+	say q(</tbody></table></div></div>);
 	return;
 }
 
@@ -4593,8 +4605,6 @@ sub get_freq_table {
 	my $heading = $locus_info->{'data_type'} eq 'DNA' ? 'Nucleotide' : 'Amino acid';
 	$buffer .= q(<div class="box" id="resultstable">);
 	$buffer .= "<h2>$heading frequencies</h2>\n";
-	say $fh "$heading frequencies";
-	say $fh '-' x length("$heading frequencies");
 	my @chars =
 	  $locus_info->{'data_type'} eq 'DNA'
 	  ? qw(A C G T -)
@@ -4610,7 +4620,7 @@ sub get_freq_table {
 	push @chars, sort keys %additional;
 	my $cols = @chars * 2;
 	$buffer .= q(<div class="scrollable">);
-	$buffer .= q(<table class="tablesorter" id="sortTable"><thead><tr><th rowspan="2">Position</th>)
+	$buffer .= q(<table class="tablesorter resultstable" id="sortTable"><thead><tr><th rowspan="2">Position</th>)
 	  . qq(<th colspan="$cols" class="sorter-false">$heading</th></tr>);
 	local $" = '</th><th>';
 	$buffer .= qq(<tr><th>@chars</th>);
@@ -4620,13 +4630,12 @@ sub get_freq_table {
 	print $fh qq(Position\t@chars);
 	local $" = "\t\%";
 	say $fh qq(\t\%@chars);
-	my $td = 1;
 
 	foreach my $position ( sort { $a <=> $b } keys %$freqs ) {
 		my $counts = $freqs->{$position};
 		my $total  = 0;
 		$total += $_ foreach values %$counts;
-		$buffer .= qq(<tr class="td$td"><td>$position</td>);
+		$buffer .= qq(<tr><td>$position</td>);
 		print $fh $position;
 		foreach my $char (@chars) {
 			my $count = $counts->{$char} // 0;
@@ -4641,20 +4650,9 @@ sub get_freq_table {
 		}
 		$buffer .= qq(</tr>\n);
 		print $fh qq(\n);
-		$td = $td == 1 ? 2 : 1;
 	}
 	$buffer .= q(</tbody></table></div></div>);
 	close $fh;
-	$buffer .= q(<div class="box" id="resultsfooter">);
-	$buffer .= q(<h2>Downloads</h2>);
-	$buffer .= q(<div class="grid scrollable">);
-	$buffer .= $self->get_file_output(
-		{
-			filename    => "$temp.txt",
-			description => 'Residue frequencies'
-		}
-	);
-	$buffer .= q(</div><div style="clear:both"></div></div>);
 	return ( $buffer, "$temp.txt" );
 }
 

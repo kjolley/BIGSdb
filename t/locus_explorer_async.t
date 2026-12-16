@@ -4559,4 +4559,54 @@ subtest 'Empty translations retain appropriate sequence downloads' => sub {
 		'Original alleles and provenance available without empty protein FASTA files'
 	);
 };
+subtest 'Site Explorer link available in selected position panel' => sub {
+	my $plugin = make_plugin();
+	my $html   = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_selected_site_panel;
+	}
+	like(
+		$html,
+		qr/<a\b[^>]*class="[^"]*\bvariation_site_link\b[^"]*"[^>]*>/x,
+		'Site Explorer link rendered in selected position panel'
+	);
+};
+subtest 'Frequency table does not render separate downloads section' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'config'}->{'tmp_dir'} = tempdir( CLEANUP => 1 );
+	my ( $html, $filename ) = $plugin->get_freq_table( { 1 => { A => 10, G => 2 } }, { data_type => 'DNA' } );
+	like( $html, qr/<table\b[^>]*class="[^"]*\btablesorter\b[^"]*"/x, 'Frequency table rendered' );
+	unlike( $html, qr/resultsfooter/x,  'No separate downloads section' );
+	unlike( $html, qr/class="td[12]"/x, 'No manual row striping' );
+	ok( -f "$plugin->{'config'}->{'tmp_dir'}/$filename", 'Residue frequency file generated' );
+};
+subtest 'Variation downloads include detailed residue frequencies' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'config'}->{'tmp_dir'} = tempdir( CLEANUP => 1 );
+	my $records = [ { id => '1', sequence => 'AAAA' }, { id => '2', sequence => 'GAAA' } ];
+	my $sites   = get_site_stats( $records, { data_type => 'DNA' } );
+	my ( undef, $filename ) = $plugin->get_freq_table( { 1 => { A => 1, G => 1 } }, { data_type => 'DNA' } );
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_variation_downloads(
+			$records, $sites, 'DNA',
+			[
+				{
+					filename    => $filename,
+					description => 'Residue frequencies'
+				}
+			]
+		);
+	}
+	my $sections = () = $html =~ /id="resultsfooter"/gx;
+	is( $sections, 1, 'Single Downloads section' );
+	my $files = () = $html =~ /class="file_output"/gx;
+	is( $files, 6, 'All six downloads combined' );
+	like( $html, qr/Residue\ frequencies/x, 'Detailed frequencies included' );
+	like( $html, qr/Sequence\ alignment/x,  'Alignment download retained' );
+};
 done_testing;

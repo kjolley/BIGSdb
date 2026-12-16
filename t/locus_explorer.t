@@ -29,7 +29,6 @@ sub get_tsv_rows {
 	my @lines = <$fh>;
 	close $fh;
 	chomp @lines;
-	splice @lines, 0, 2;
 	return [ map { [ split /\t/x, $_, -1 ] } @lines ];
 }
 subtest 'Invariant alignment' => sub {

@@ -214,6 +214,14 @@ button.le_button .fas {
 	flex-shrink: 0;
 }
 
+a.le_button {
+	text-decoration: none;
+}
+
+a.le_button[hidden] {
+	display: none;
+}
+
 button.le_icon_button {
 	width: 2.4em;
 	min-width: 2.4em;
