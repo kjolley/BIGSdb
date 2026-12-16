@@ -4057,11 +4057,8 @@ subtest 'Large complete group membership is not truncated' => sub {
 			weight   => 100_000
 		}
 	];
-	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} = {
-		sequence_1 => [
-			map { { isolate_id => $_, allele_id => '1' } } 1 .. 100_000
-		]
-	};
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  { sequence_1 => [ map { { isolate_id => $_, allele_id => '1' } } 1 .. 100_000 ] };
 	my $q = $plugin->{'cgi'};
 	$q->param( group_id        => 'sequence_1' );
 	$q->param( membership_type => 'isolates' );
@@ -4155,5 +4152,296 @@ subtest 'Complete group membership uses JSON response' => sub {
 	is( $values->{'type'}, 'json', 'JSON response selected' );
 	ok( $values->{'noCache'},           'Membership response not cached' );
 	ok( !exists $values->{'pluginCSS'}, 'No stylesheet declaration' );
+};
+
+sub capture_sequence_download {
+	my ($plugin) = @_;
+	my $output = q();
+	{
+		open( my $fh, '>', \$output ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_sequence_download;
+	}
+	return $output;
+}
+subtest 'Acquired allele FASTA uses actual allele identifiers' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $q = $plugin->{'cgi'};
+	$q->param( job_id => $job_id );
+	$q->param( export => 'alleles' );
+	my $output = capture_sequence_download($plugin);
+	is( $output, ">1\nATGAAA\n", 'One FASTA record for the designated allele' );
+	unlike( $output, qr/sequence_1/x, 'Internal sequence group identifier not exposed as FASTA identifier' );
+	is( $plugin->{'datastore'}->{'visibility_count_queries'}, 1, 'Current isolate visibility validated' );
+};
+subtest 'Acquired allele membership retains all occurrences' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $q = $plugin->{'cgi'};
+	$q->param( job_id => $job_id );
+	$q->param( export => 'allele_membership' );
+	my $output   = capture_sequence_download($plugin);
+	my @expected = (
+		join( "\t", qw(fasta_id sequence_group protein_group isolate_id allele_id status) ),
+		join( "\t", '1', 'sequence_1', q(), 1, '1', 'included' ),
+		join( "\t", '1', 'sequence_1', q(), 2, '1', 'included' )
+	);
+	is( $output, join( "\n", @expected ) . "\n", 'Both isolate occurrences retained in membership file' );
+};
+subtest 'Export retains distinct allele identifiers sharing a sequence' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_inspection_resource();
+	my $plan     = $plugin->_get_isolate_export_plan(
+		{
+			operation  => 'align',
+			records    => $resource->{'records'},
+			membership => make_isolate_inspection_membership()
+		}
+	);
+	ok( $plan, 'Export plan constructed' );
+	is_deeply(
+		$plan->{'fasta'},
+		[
+			{ id => '1', sequence => 'AAAA' },
+			{ id => '2', sequence => 'AAAA' },
+			{ id => '3', sequence => 'AGAA' },
+			{ id => '4', sequence => 'GAAA' }
+		],
+		'Each distinct allele identifier has a FASTA record'
+	);
+};
+subtest 'Aligned allele FASTA retains alignment gaps' => sub {
+	my ( $plugin, $job_id ) = make_acquired_alignment_plugin();
+	$plugin->{'jobManager'}->{'data'}->{$job_id}->{'alignment'} = [
+		{
+			id       => 'sequence_1',
+			sequence => 'ATG-AAA',
+			weight   => 2
+		}
+	];
+	my $q = $plugin->{'cgi'};
+	$q->param( job_id => $job_id );
+	$q->param( export => 'allele_alignment' );
+	is( capture_sequence_download($plugin), ">1\nATG-AAA\n",
+		'Aligned sequence exported with actual allele identifier' );
+};
+
+sub make_translation_export_plugin {
+	my ( $plugin, $job_id, $acquisition_id ) = make_acquired_alignment_plugin();
+	my $manager = $plugin->{'jobManager'};
+	$manager->{'params'}->{$job_id}->{'operation'}    = 'translate';
+	$manager->{'data'}->{$job_id}->{'protein_groups'} = [
+		{
+			id         => 'protein_1',
+			sequence   => 'MK',
+			weight     => 2,
+			allele_ids => ['sequence_1']
+		}
+	];
+	$manager->{'data'}->{$job_id}->{'alignment'} = [
+		{
+			id         => 'protein_1',
+			sequence   => 'MK',
+			weight     => 2,
+			allele_ids => ['sequence_1']
+		}
+	];
+	$plugin->{'cgi'}->param( job_id => $job_id );
+	return ( $plugin, $job_id, $acquisition_id );
+}
+subtest 'Distinct and aligned protein FASTA exports' => sub {
+	my ( $plugin, $job_id ) = make_translation_export_plugin();
+	my $q = $plugin->{'cgi'};
+	$q->param( export => 'proteins' );
+	is( capture_sequence_download($plugin), ">protein_1\nMK\n", 'Distinct protein exported once' );
+	$plugin->{'jobManager'}->{'data'}->{$job_id}->{'alignment'}->[0]->{'sequence'} =
+	  'M-K';
+	$q->param( export => 'protein_alignment' );
+	is( capture_sequence_download($plugin), ">protein_1\nM-K\n", 'Aligned protein retains the same identifier' );
+};
+subtest 'Protein export resolves allele and isolate provenance' => sub {
+	my ($plugin) = make_translation_export_plugin();
+	$plugin->{'cgi'}->param( export => 'protein_membership' );
+	my @expected = (
+		join( "\t", qw(fasta_id sequence_group protein_group isolate_id allele_id status) ),
+		join( "\t", 'protein_1', 'sequence_1', 'protein_1', 1, '1', 'included' ),
+		join( "\t", 'protein_1', 'sequence_1', 'protein_1', 2, '1', 'included' )
+	);
+	is(
+		capture_sequence_download($plugin),
+		join( "\n", @expected ) . "\n",
+		'Protein membership links all isolate occurrences to FASTA identifier'
+	);
+};
+subtest 'Protein export retains all contributing nucleotide groups' => sub {
+	my $plugin   = make_versioned_isolate_plugin();
+	my $resource = make_isolate_translation_inspection_resource();
+	my $plan     = $plugin->_get_isolate_export_plan(
+		{
+			operation  => 'translate',
+			records    => $resource->{'records'},
+			membership => make_isolate_inspection_membership()
+		}
+	);
+	ok( $plan, 'Protein export plan constructed' );
+	is( scalar @{ $plan->{'fasta'} }, 2, 'Two distinct protein records' );
+	is_deeply(
+		$plan->{'sequence_groups'},
+		{
+			sequence_1 => {
+				protein_group => 'protein_1',
+				fasta_id      => 'protein_1'
+			},
+			sequence_2 => {
+				protein_group => 'protein_1',
+				fasta_id      => 'protein_1'
+			},
+			sequence_3 => {
+				protein_group => 'protein_2',
+				fasta_id      => 'protein_2'
+			}
+		},
+		'All nucleotide groups linked to their translated protein'
+	);
+};
+subtest 'Empty translations retained in membership but excluded from FASTA' => sub {
+	my ( $plugin, $job_id ) = make_translation_export_plugin();
+	my $data = $plugin->{'jobManager'}->{'data'}->{$job_id};
+	$data->{'protein_groups'}->[0]->{'sequence'} = q();
+	$data->{'alignment'} = [];
+	my $q = $plugin->{'cgi'};
+	$q->param( export => 'protein_membership' );
+	my @expected = (
+		join( "\t", qw(fasta_id sequence_group protein_group isolate_id allele_id status) ),
+		join( "\t", q(), 'sequence_1', 'protein_1', 1, '1', 'empty_translation' ),
+		join( "\t", q(), 'sequence_1', 'protein_1', 2, '1', 'empty_translation' )
+	);
+	is(
+		capture_sequence_download($plugin),
+		join( "\n", @expected ) . "\n",
+		'Empty translation occurrences retained with no FASTA identifier'
+	);
+	$q->param( export => 'proteins' );
+	like( capture_sequence_download($plugin), qr/\AERROR:/x, 'No empty FASTA records exported' );
+};
+subtest 'Sequence exports independent of analytical weighting' => sub {
+	my ($plugin) = make_translation_export_plugin();
+	my $q = $plugin->{'cgi'};
+	$q->param( export    => 'protein_membership' );
+	$q->param( weighting => 'occurrences' );
+	my $expected = capture_sequence_download($plugin);
+	foreach my $weighting (qw(distinct_sequences distinct_proteins)) {
+		$q->param( weighting => $weighting );
+		is( capture_sequence_download($plugin), $expected, "Complete provenance unchanged for $weighting" );
+	}
+};
+subtest 'Incomplete or inconsistent export provenance rejected' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	foreach my $case (qw(missing_group incorrect_weight missing_allele duplicate_group)) {
+		my $resource   = make_isolate_inspection_resource();
+		my $membership = make_isolate_inspection_membership();
+		if ( $case eq 'missing_group' ) {
+			delete $membership->{'sequence_1'};
+		} elsif ( $case eq 'incorrect_weight' ) {
+			$resource->{'records'}->[0]->{'weight'} = 10;
+		} elsif ( $case eq 'missing_allele' ) {
+			delete $membership->{'sequence_1'}->[0]->{'allele_id'};
+		} elsif ( $case eq 'duplicate_group' ) {
+			push @{ $resource->{'records'} }, $resource->{'records'}->[0];
+		}
+		ok(
+			!$plugin->_get_isolate_export_plan(
+				{
+					operation  => 'align',
+					records    => $resource->{'records'},
+					membership => $membership
+				}
+			),
+			"$case rejected"
+		);
+	}
+};
+subtest 'Protein export rejects incompatible alignment' => sub {
+	my ( $plugin, $job_id ) = make_translation_export_plugin();
+	my $data = $plugin->{'jobManager'}->{'data'}->{$job_id};
+	$data->{'alignment'}->[0]->{'id'} = 'protein_999';
+	$plugin->{'cgi'}->param( export => 'protein_alignment' );
+	like( capture_sequence_download($plugin), qr/\AERROR:/x, 'Alignment with unknown protein group rejected' );
+};
+subtest 'Acquisition export rejected after isolate visibility changes' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	$plugin->{'datastore'}->{'isolates'} = [1];
+	$plugin->{'cgi'}->param( export => 'allele_membership' );
+	my $output = capture_sequence_download($plugin);
+	like( $output, qr/\AERROR:/x, 'Download rejected' );
+	unlike( $output, qr/fasta_id/x, 'No membership data disclosed' );
+};
+subtest 'Protein export rejected after isolate visibility changes' => sub {
+	my ($plugin) = make_translation_export_plugin();
+	$plugin->{'datastore'}->{'isolates'} = [1];
+	$plugin->{'cgi'}->param( export => 'protein_membership' );
+	like( capture_sequence_download($plugin),
+		qr/\AERROR:/x, 'Protein membership download revalidates acquisition visibility' );
+};
+subtest 'Sequence downloads require correct ownership and database' => sub {
+	foreach my $case (qw(username instance session expired unfinished)) {
+		my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+		my $manager = $plugin->{'jobManager'};
+		if ( $case eq 'username' ) {
+			$plugin->{'username'} = 'other_user';
+		} elsif ( $case eq 'instance' ) {
+			$plugin->{'instance'} = 'other_db';
+		} elsif ( $case eq 'session' ) {
+			$plugin->{'analysis_owner'} = {
+				type   => 'session',
+				digest => 'other_session'
+			};
+		} elsif ( $case eq 'expired' ) {
+			delete $manager->{'jobs'}->{$job_id};
+		} elsif ( $case eq 'unfinished' ) {
+			$manager->{'jobs'}->{$job_id}->{'status'} = 'started';
+		}
+		$plugin->{'cgi'}->param( export => 'allele_membership' );
+		like( capture_sequence_download($plugin), qr/\AERROR:/x, "$case download rejected" );
+	}
+};
+subtest 'Sequence download types restricted to compatible jobs' => sub {
+	my ($plugin) = make_acquisition_plugin('finished');
+	foreach my $type (qw(input membership isolate_ids proteins protein_alignment invalid)) {
+		$plugin->{'cgi'}->param( export => $type );
+		like( capture_sequence_download($plugin), qr/\AERROR:/x, "Incompatible export $type rejected" );
+	}
+};
+subtest 'Sequence downloads use non-cacheable attachments' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $q      = $plugin->{'cgi'};
+	$q->param( function => 'sequenceDownload' );
+	$q->param( job_id   => 'BIGSdb_12345' );
+	$q->param( export   => 'allele_membership' );
+	my $values = $plugin->get_initiation_values;
+	is( $values->{'type'},       'text',                               'Plain text response selected' );
+	is( $values->{'attachment'}, 'BIGSdb_12345_allele_membership.tsv', 'Safe attachment filename' );
+	ok( $values->{'noCache'},          'Response expiry suppressed' );
+	ok( $values->{'noStore'},          'Cache storage prohibited' );
+	ok( !exists $values->{'pluginJS'}, 'No JavaScript declaration for download' );
+	$q->param( job_id => '../invalid' );
+	$values = $plugin->get_initiation_values;
+	is( $values->{'attachment'}, 'locus_explorer.txt', 'Invalid job identifier not incorporated into filename' );
+};
+subtest 'Sequence download links generated without decoding job resources' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $html   = q();
+	{
+		no warnings 'redefine';
+		local *MockAsyncJobManager::get_job_data = sub {
+			die 'Unexpected resource decoding';
+		};
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_isolate_export_links( 'BIGSdb_12345', 'BIGSdb_67890', 'translate', 1 );
+	}
+	foreach my $type (qw(alleles allele_membership proteins protein_alignment protein_membership)) {
+		like( $html, qr/export=\Q$type\E"/x, "$type download link available" );
+	}
+	unlike( $html, qr{/tmp/}x, 'No public temporary file links' );
 };
 done_testing;

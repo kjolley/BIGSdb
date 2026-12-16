@@ -85,9 +85,64 @@ sub get_attributes {
 	return \%att;
 }
 
+sub _get_isolate_export_spec {
+	my ( $self, $type ) = @_;
+	return if !defined $type;
+	my %specs = (
+		alleles => {
+			filename => 'alleles.fasta',
+			label    => 'Distinct allele sequences',
+			resource => 'acquisition'
+		},
+		allele_alignment => {
+			filename => 'allele_alignment.fasta',
+			label    => 'Aligned allele sequences',
+			resource => 'align'
+		},
+		allele_membership => {
+			filename   => 'allele_membership.tsv',
+			label      => 'Allele-isolate membership',
+			resource   => 'acquisition',
+			membership => 1
+		},
+		proteins => {
+			filename => 'proteins.fasta',
+			label    => 'Distinct protein sequences',
+			resource => 'translate'
+		},
+		protein_alignment => {
+			filename  => 'protein_alignment.fasta',
+			label     => 'Aligned protein sequences',
+			resource  => 'translate',
+			alignment => 1
+		},
+		protein_membership => {
+			filename   => 'protein_membership.tsv',
+			label      => 'Protein-allele-isolate membership',
+			resource   => 'translate',
+			membership => 1
+		}
+	);
+	return $specs{$type};
+}
+
 sub get_initiation_values {
 	my ($self) = @_;
 	my $function = $self->{'cgi'}->param('function') // q();
+	if ( $function eq 'sequenceDownload' ) {
+		my $spec     = $self->_get_isolate_export_spec( scalar $self->{'cgi'}->param('export') );
+		my $job_id   = $self->{'cgi'}->param('job_id');
+		my $filename = 'locus_explorer.txt';
+		if ( $spec && defined $job_id && $job_id =~ /\ABIGSdb_[0-9_]+\z/x ) {
+			$filename = "${job_id}_$spec->{'filename'}";
+		}
+		return {
+			type       => 'text',
+			attachment => $filename,
+			noCache    => 1,
+			noStore    => 1
+		};
+	}
 	if (   $function eq 'analysisStatus'
 		|| $self->_is_inspection_function($function) )
 	{
@@ -533,6 +588,10 @@ sub run {
 	}
 	if ( $function eq 'analysisResults' ) {
 		$self->_analysis_results;
+		return;
+	}
+	if ( $function eq 'sequenceDownload' ) {
+		$self->_sequence_download;
 		return;
 	}
 	if ( $self->_is_inspection_function($function) ) {
@@ -1699,6 +1758,7 @@ sub _print_completed_isolate_alignment {
 		}
 	);
 	$self->_print_isolate_variation_downloads( $sites, $weighting );
+	$self->_print_isolate_export_links( $params->{'acquisition_job_id'}, $job_id, 'align', 1 );
 	return 1;
 }
 
@@ -1748,6 +1808,9 @@ sub _print_completed_acquisition {
 		$dispatch{$analysis}->();
 	} else {
 		$self->print_bad_status( { message => q(This isolate analysis is not yet available.) } );
+	}
+	if ( $analysis eq 'overview' || $analysis eq 'codon' ) {
+		$self->_print_isolate_export_links($job_id);
 	}
 	return 1;
 }
@@ -2677,6 +2740,7 @@ sub _print_completed_isolate_translation {
 	$self->_print_isolate_translation_summary( $locus, $resources );
 	if ( !@{ $resources->{'sites'} } ) {
 		$self->print_bad_status( { message => q(No non-empty protein sequences are available for analysis.) } );
+		$self->_print_isolate_export_links( $task->{'params'}->{'acquisition_job_id'}, $job_id, 'translate', 0 );
 		return 1;
 	}
 	$self->_print_isolate_protein_characteristics( $locus, $resources->{'protein_groups'}, $weighting );
@@ -2702,6 +2766,7 @@ sub _print_completed_isolate_translation {
 		}
 	);
 	$self->_print_isolate_variation_downloads( $resources->{'sites'}, $weighting );
+	$self->_print_isolate_export_links( $task->{'params'}->{'acquisition_job_id'}, $job_id, 'translate', 1 );
 	return 1;
 }
 
@@ -4626,6 +4691,7 @@ sub requires_analysis_session {
 	return if $function eq 'analysisStatus';
 	return if $function eq 'analysisResults';
 	return if $function eq 'siteExplorer';
+	return if $function eq 'sequenceDownload';
 	return if $self->_is_inspection_function($function);
 	return 1;
 }
@@ -5114,6 +5180,293 @@ sub _get_isolate_sequence_allele_index {
 	my $membership = $self->_get_isolate_alignment_membership($resource);
 	return if !$membership;
 	return get_sequence_allele_index($membership);
+}
+
+sub _get_isolate_export_data {
+	my ( $self, $job_id, $spec ) = @_;
+	return if !$self->_is_isolate_database;
+	return if !$spec;
+	my $manager = $self->{'jobManager'};
+	return if !$manager;
+	if ( $spec->{'resource'} eq 'acquisition' ) {
+		my $task = $self->_get_authorised_acquisition_job($job_id);
+		return if !$task;
+		my $dataset = $self->_get_acquired_dataset( $job_id, $task, { membership => 1 } );
+		return if !$dataset;
+		return {
+			locus      => $dataset->{'locus'},
+			operation  => 'align',
+			records    => $dataset->{'records'},
+			membership => $dataset->{'membership'}
+		};
+	}
+	my $task = $self->_get_authorised_alignment_job($job_id);
+	return if !$task;
+	return if $task->{'job'}->{'status'} ne 'finished';
+	my $params = $task->{'params'};
+	return if ( $params->{'dataset_type'} // q() ) ne 'isolate_sequences';
+	my $operation = $params->{'operation'} // 'align';
+	return if $operation ne $spec->{'resource'};
+	my $acquisition_id = $params->{'acquisition_job_id'};
+	return if !defined $acquisition_id;
+	my $membership = $manager->get_job_data( $acquisition_id, 'membership' );
+	return if ref $membership ne 'HASH';
+	my $key =
+	  $operation eq 'translate'
+	  ? 'protein_groups'
+	  : 'alignment';
+	my $records = $manager->get_job_data( $job_id, $key );
+	return if ref $records ne 'ARRAY';
+	my $data = {
+		locus      => $params->{'locus'},
+		operation  => $operation,
+		records    => $records,
+		membership => $membership
+	};
+
+	if ( $spec->{'alignment'} ) {
+		my $alignment = $manager->get_job_data( $job_id, 'alignment' );
+		return if ref $alignment ne 'ARRAY';
+		$data->{'alignment'} = $alignment;
+	}
+	return $data;
+}
+
+sub _get_export_group_members {
+	my ( $self, $ids, $membership, $seen ) = @_;
+	my %alleles;
+	my $count = 0;
+	foreach my $id (@$ids) {
+		return if !defined $id || ref $id;
+		return if $seen->{$id}++;
+		my $members = $membership->{$id};
+		return if ref $members ne 'ARRAY' || !@$members;
+		foreach my $member (@$members) {
+			return if ref $member ne 'HASH';
+			my $isolate_id = $member->{'isolate_id'};
+			my $allele_id  = $member->{'allele_id'};
+			return if !defined $isolate_id || ref $isolate_id;
+			return if $isolate_id !~ /\A[1-9][0-9]*\z/x;
+			return if !defined $allele_id || ref $allele_id;
+			return if !length $allele_id;
+			return if $allele_id =~ /[\t\r\n]/x;
+			$alleles{$allele_id} = 1;
+			$count++;
+		}
+	}
+	return {
+		allele_ids => [ sort keys %alleles ],
+		count      => $count
+	};
+}
+
+sub _get_isolate_export_plan {
+	my ( $self, $data ) = @_;
+	return if !$data;
+	return if ref $data->{'records'} ne 'ARRAY';
+	return if ref $data->{'membership'} ne 'HASH';
+	my $translated = $data->{'operation'} eq 'translate';
+	my $membership = $data->{'membership'};
+	my %seen_sequences;
+	my %seen_groups;
+	my %seen_alleles;
+	my %sequence_groups;
+	my %allele_fasta_ids;
+	my @fasta;
+
+	foreach my $record ( @{ $data->{'records'} } ) {
+		return if ref $record ne 'HASH';
+		my $id       = $record->{'id'};
+		my $sequence = $record->{'sequence'};
+		my $weight   = $record->{'weight'} // 1;
+		return if !defined $id || ref $id;
+		return if $seen_groups{$id}++;
+		return if !defined $sequence || ref $sequence;
+		return if $sequence              =~ /[\s>]/x;
+		return if ref $weight || $weight !~ /\A[1-9][0-9]*\z/x;
+
+		if ($translated) {
+			return if $id !~ /\Aprotein_[1-9][0-9]*\z/x;
+		} else {
+			return if $id !~ /\Asequence_[1-9][0-9]*\z/x;
+			return if !length $sequence;
+		}
+		my $ids = $self->_get_membership_sequence_ids( $record, $data->{'operation'} );
+		return if !$ids;
+		my $members = $self->_get_export_group_members( $ids, $membership, \%seen_sequences );
+		return if !$members;
+		return if $members->{'count'} != $weight;
+		foreach my $allele_id ( @{ $members->{'allele_ids'} } ) {
+			return if $seen_alleles{$allele_id}++;
+		}
+		if ($translated) {
+			my $fasta_id = length $sequence ? $id : q();
+			foreach my $sequence_id (@$ids) {
+				$sequence_groups{$sequence_id} = {
+					protein_group => $id,
+					fasta_id      => $fasta_id
+				};
+			}
+			if ( length $sequence ) {
+				push @fasta,
+				  {
+					id       => $id,
+					sequence => $sequence,
+					weight   => $weight
+				  };
+			}
+		} else {
+			foreach my $allele_id ( @{ $members->{'allele_ids'} } ) {
+				my $fasta_id = CGI::escape($allele_id);
+				$allele_fasta_ids{$allele_id} = $fasta_id;
+				push @fasta,
+				  {
+					id       => $fasta_id,
+					sequence => $sequence
+				  };
+			}
+		}
+	}
+	return if keys %seen_sequences != keys %$membership;
+	return {
+		fasta            => \@fasta,
+		sequence_groups  => \%sequence_groups,
+		allele_fasta_ids => \%allele_fasta_ids,
+		membership       => $membership,
+		translated       => $translated
+	};
+}
+
+sub _get_aligned_export_proteins {
+	my ( $self, $plan, $alignment ) = @_;
+	return if ref $alignment ne 'ARRAY';
+	my %expected = map { $_->{'id'} => $_ } @{ $plan->{'fasta'} };
+	my %seen;
+	my @records;
+	foreach my $record (@$alignment) {
+		return if ref $record ne 'HASH';
+		my $id = $record->{'id'};
+		return if !defined $id || ref $id;
+		return if !$expected{$id};
+		return if $seen{$id}++;
+		my $sequence = $record->{'sequence'};
+		return if !defined $sequence || ref $sequence;
+		return if !length $sequence  || $sequence =~ /[\s>]/x;
+		return
+		  if ( $record->{'weight'} // 1 ) != $expected{$id}->{'weight'};
+		push @records,
+		  {
+			id       => $id,
+			sequence => $sequence
+		  };
+	}
+	return if keys %seen != keys %expected;
+	return \@records;
+}
+
+sub _print_isolate_export_fasta {
+	my ( $self, $records ) = @_;
+	foreach my $record (@$records) {
+		say ">$record->{'id'}";
+		say $record->{'sequence'};
+	}
+	return;
+}
+
+sub _print_isolate_export_membership {
+	my ( $self, $plan ) = @_;
+	say join "\t", qw(
+	  fasta_id
+	  sequence_group
+	  protein_group
+	  isolate_id
+	  allele_id
+	  status
+	);
+	my $membership = $plan->{'membership'};
+
+	foreach my $sequence_id ( sort keys %$membership ) {
+		foreach my $member ( @{ $membership->{$sequence_id} } ) {
+			my $allele_id = $member->{'allele_id'};
+			my $fasta_id;
+			my $protein_group = q();
+			my $status        = 'included';
+			if ( $plan->{'translated'} ) {
+				my $group = $plan->{'sequence_groups'}->{$sequence_id};
+				$fasta_id      = $group->{'fasta_id'};
+				$protein_group = $group->{'protein_group'};
+				$status        = 'empty_translation' if !length $fasta_id;
+			} else {
+				$fasta_id = $plan->{'allele_fasta_ids'}->{$allele_id};
+			}
+			say join "\t", $fasta_id, $sequence_id, $protein_group, $member->{'isolate_id'}, $allele_id, $status;
+		}
+	}
+	return;
+}
+
+sub _sequence_download {
+	my ($self) = @_;
+	my $q      = $self->{'cgi'};
+	my $spec   = $self->_get_isolate_export_spec( scalar $q->param('export') );
+	my $data   = $self->_get_isolate_export_data( scalar $q->param('job_id'), $spec );
+	my $plan   = $self->_get_isolate_export_plan($data);
+	if ( !$plan ) {
+		say 'ERROR: The requested sequence export is unavailable or has expired.';
+		return;
+	}
+	if ( $spec->{'membership'} ) {
+		$self->_print_isolate_export_membership($plan);
+		return;
+	}
+	my $records = $plan->{'fasta'};
+	if ( $spec->{'alignment'} ) {
+		$records = $self->_get_aligned_export_proteins( $plan, $data->{'alignment'} );
+	}
+	if ( !$records || !@$records ) {
+		say 'ERROR: No sequences are available for this export.';
+		return;
+	}
+	$self->_print_isolate_export_fasta($records);
+	return;
+}
+
+sub _print_isolate_export_links {
+	my ( $self, $acquisition_id, $alignment_id, $operation, $has_alignment ) = @_;
+	return if !defined $acquisition_id;
+	my @exports = map { [ $acquisition_id, $_ ] } qw(alleles allele_membership);
+	if ( defined $alignment_id ) {
+		if ( $operation eq 'align' ) {
+			push @exports, [ $alignment_id, 'allele_alignment' ];
+		} elsif ( $operation eq 'translate' ) {
+			if ($has_alignment) {
+				push @exports, [ $alignment_id, 'proteins' ], [ $alignment_id, 'protein_alignment' ];
+			}
+			push @exports, [ $alignment_id, 'protein_membership' ];
+		}
+	}
+	say q(<div class="box">);
+	say q(<h3>Sequence downloads</h3>);
+	say q(<p class="comment">Sequence files contain distinct alleles or proteins. )
+	  . q(Membership files retain all associated allele designation occurrences.</p>);
+	say q(<ul>);
+	foreach my $export (@exports) {
+		my ( $job_id, $type ) = @$export;
+		my $spec        = $self->_get_isolate_export_spec($type);
+		my $db          = CGI::escape( $self->{'instance'} );
+		my $encoded_job = CGI::escape($job_id);
+		my $script      = $self->{'system'}->{'script_name'} // q();
+		my $url =
+			"$script?db=$db&page=plugin&name=LocusExplorer"
+		  . "&function=sequenceDownload&job_id=$encoded_job&export=$type";
+		$url = CGI::escapeHTML($url);
+		say qq(<li><a href="$url">$spec->{'label'}</a></li>);
+	}
+	say q(</ul>);
+	say q(<p class="comment">Downloads remain available while the analysis resources )
+	  . q(exist and the selected isolates remain accessible.</p>);
+	say q(</div>);
+	return;
 }
 
 sub _get_membership_sequence_ids {

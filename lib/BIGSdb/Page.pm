@@ -740,8 +740,10 @@ sub print_page_content {
 		}
 	}
 	my %header_options;
-	$header_options{'-cookie'}  = $self->{'cookies'} if $self->{'cookies'};
-	$header_options{'-expires'} = '+1h'              if !$self->{'noCache'};
+	$header_options{'-cookie'}        = $self->{'cookies'} if $self->{'cookies'};
+	$header_options{'-expires'}       = '+1h'              if !$self->{'noCache'};
+	$header_options{'-cache_control'} = 'private, no-store'
+	  if $self->{'noStore'};
 	if ( $self->{'type'} ne 'xhtml' ) {
 		my %mime_type = (
 			embl      => 'chemical/x-embl-dl-nucleotide',
