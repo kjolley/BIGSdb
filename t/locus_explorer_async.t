@@ -7,6 +7,7 @@ use CGI;
 use Log::Log4perl qw(:easy);
 use Digest::SHA   qw(sha256_hex);
 use JSON          qw(decode_json);
+use File::Temp    qw(tempdir);
 use BIGSdb::Plugins::LocusExplorer;
 use BIGSdb::SequenceAnalysis qw(get_site_stats);
 Log::Log4perl->easy_init($OFF);
@@ -4180,11 +4181,7 @@ subtest 'Acquired allele membership retains all occurrences' => sub {
 	$q->param( job_id => $job_id );
 	$q->param( export => 'allele_membership' );
 	my $output   = capture_sequence_download($plugin);
-	my @expected = (
-		join( "\t", qw(fasta_id sequence_group protein_group isolate_id allele_id status) ),
-		join( "\t", '1', 'sequence_1', q(), 1, '1', 'included' ),
-		join( "\t", '1', 'sequence_1', q(), 2, '1', 'included' )
-	);
+	my @expected = ( join( "\t", qw(allele_id isolate_id) ), join( "\t", '1', 1 ), join( "\t", '1', 2 ) );
 	is( $output, join( "\n", @expected ) . "\n", 'Both isolate occurrences retained in membership file' );
 };
 subtest 'Export retains distinct allele identifiers sharing a sequence' => sub {
@@ -4262,9 +4259,9 @@ subtest 'Protein export resolves allele and isolate provenance' => sub {
 	my ($plugin) = make_translation_export_plugin();
 	$plugin->{'cgi'}->param( export => 'protein_membership' );
 	my @expected = (
-		join( "\t", qw(fasta_id sequence_group protein_group isolate_id allele_id status) ),
-		join( "\t", 'protein_1', 'sequence_1', 'protein_1', 1, '1', 'included' ),
-		join( "\t", 'protein_1', 'sequence_1', 'protein_1', 2, '1', 'included' )
+		join( "\t", qw(protein_group allele_id isolate_id status) ),
+		join( "\t", 'protein_1', '1', 1, 'included' ),
+		join( "\t", 'protein_1', '1', 2, 'included' )
 	);
 	is(
 		capture_sequence_download($plugin),
@@ -4311,14 +4308,14 @@ subtest 'Empty translations retained in membership but excluded from FASTA' => s
 	my $q = $plugin->{'cgi'};
 	$q->param( export => 'protein_membership' );
 	my @expected = (
-		join( "\t", qw(fasta_id sequence_group protein_group isolate_id allele_id status) ),
-		join( "\t", q(), 'sequence_1', 'protein_1', 1, '1', 'empty_translation' ),
-		join( "\t", q(), 'sequence_1', 'protein_1', 2, '1', 'empty_translation' )
+		join( "\t", qw(protein_group allele_id isolate_id status) ),
+		join( "\t", 'protein_1', '1', 1, 'empty_translation' ),
+		join( "\t", 'protein_1', '1', 2, 'empty_translation' )
 	);
 	is(
 		capture_sequence_download($plugin),
 		join( "\n", @expected ) . "\n",
-		'Empty translation occurrences retained with no FASTA identifier'
+		'Empty translation occurrences retained with explicit status'
 	);
 	$q->param( export => 'proteins' );
 	like( capture_sequence_download($plugin), qr/\AERROR:/x, 'No empty FASTA records exported' );
@@ -4373,7 +4370,7 @@ subtest 'Acquisition export rejected after isolate visibility changes' => sub {
 	$plugin->{'cgi'}->param( export => 'allele_membership' );
 	my $output = capture_sequence_download($plugin);
 	like( $output, qr/\AERROR:/x, 'Download rejected' );
-	unlike( $output, qr/fasta_id/x, 'No membership data disclosed' );
+	unlike( $output, qr/allele_id\tisolate_id/x, 'No membership data disclosed' );
 };
 subtest 'Protein export rejected after isolate visibility changes' => sub {
 	my ($plugin) = make_translation_export_plugin();
@@ -4430,6 +4427,7 @@ subtest 'Sequence downloads use non-cacheable attachments' => sub {
 subtest 'Sequence download links generated without decoding job resources' => sub {
 	my $plugin = make_versioned_isolate_plugin();
 	my $html   = q();
+	$plugin->{'system'}->{'script_name'} = '/cgi-bin/bigsdb.pl';
 	{
 		no warnings 'redefine';
 		local *MockAsyncJobManager::get_job_data = sub {
@@ -4437,11 +4435,128 @@ subtest 'Sequence download links generated without decoding job resources' => su
 		};
 		open( my $fh, '>', \$html ) or die $!;
 		local *STDOUT = $fh;
-		$plugin->_print_isolate_export_links( 'BIGSdb_12345', 'BIGSdb_67890', 'translate', 1 );
+		my $exports = $plugin->_get_isolate_export_files( 'BIGSdb_12345', 'BIGSdb_67890', 'translate', 1 );
+		is( scalar @$exports, 5, 'Five sequence export descriptors' );
+		$plugin->_print_analysis_downloads( [], [], $exports );
 	}
 	foreach my $type (qw(alleles allele_membership proteins protein_alignment protein_membership)) {
 		like( $html, qr/export=\Q$type\E"/x, "$type download link available" );
 	}
-	unlike( $html, qr{/tmp/}x, 'No public temporary file links' );
+	like( $html, qr/id="resultsfooter"/x,       'Standard downloads section' );
+	like( $html, qr/class="grid\ scrollable"/x, 'Standard downloads grid' );
+	my $file_count = () = $html =~ /class="file_output"/gx;
+	is( $file_count, 5, 'All exports use standard file output styling' );
+	unlike( $html, qr{/tmp/}x,                         'No public temporary file links' );
+	unlike( $html, qr/<h3>Sequence\ downloads<\/h3>/x, 'No separate sequence download section' );
+};
+subtest 'Encoded allele FASTA identifiers retained in membership when required' => sub {
+	my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+	my $membership =
+	  $plugin->{'jobManager'}->{'data'}->{$job_id}->{'membership'};
+	foreach my $member ( @{ $membership->{'sequence_1'} } ) {
+		$member->{'allele_id'} = 'A/2';
+	}
+	my $q = $plugin->{'cgi'};
+	$q->param( export => 'alleles' );
+	is( capture_sequence_download($plugin), ">A%2F2\nATGAAA\n", 'Unusual allele identifier encoded in FASTA header' );
+	$q->param( export => 'allele_membership' );
+	my @expected = (
+		join( "\t", qw(allele_id isolate_id fasta_id) ),
+		join( "\t", 'A/2', 1, 'A%2F2' ),
+		join( "\t", 'A/2', 2, 'A%2F2' )
+	);
+	is(
+		capture_sequence_download($plugin),
+		join( "\n", @expected ) . "\n",
+		'Membership retains original and encoded identifiers'
+	);
+};
+subtest 'Isolate variation downloads combine statistics and sequence exports' => sub {
+	foreach my $operation (qw(align translate)) {
+		my $plugin = make_versioned_isolate_plugin();
+		$plugin->{'config'}->{'tmp_dir'}     = tempdir( CLEANUP => 1 );
+		$plugin->{'system'}->{'script_name'} = '/cgi-bin/bigsdb.pl';
+		my $data_type = $operation eq 'translate' ? 'peptide' : 'DNA';
+		my $sequence  = $operation eq 'translate' ? 'MK'      : 'ATGAAA';
+		my $sites =
+		  get_site_stats( [ { id => 'test', sequence => $sequence, weight => 2 } ], { data_type => $data_type } );
+		my $exports = $plugin->_get_isolate_export_files( 'BIGSdb_12345', 'BIGSdb_67890', $operation, 1 );
+		my $html    = q();
+		{
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_print_isolate_variation_downloads( $sites, 'occurrences', $exports );
+		}
+		my $sections = () = $html =~ /id="resultsfooter"/gx;
+		is( $sections, 1, "Single Downloads section for $operation" );
+		my $file_count = () = $html =~ /class="file_output"/gx;
+		is( $file_count, $operation eq 'translate' ? 7 : 5, "Statistical and sequence files combined for $operation" );
+		like( $html, qr/Alignment\ position\ statistics/x, 'Position statistics retained' );
+		like( $html, qr/Residue\ counts\ by\ position/x,   'Residue statistics retained' );
+		like( $html, qr/export=alleles"/x,                 'Allele FASTA download included' );
+		like( $html, qr/export=allele_membership"/x,       'Membership download included' );
+
+		if ( $operation eq 'translate' ) {
+			like( $html, qr/export=protein_alignment"/x, 'Protein alignment download included' );
+		} else {
+			like( $html, qr/export=allele_alignment"/x, 'Allele alignment download included' );
+		}
+	}
+};
+subtest 'Isolate codon downloads combine statistics and sequence exports' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	$plugin->{'config'}->{'tmp_dir'}     = tempdir( CLEANUP => 1 );
+	$plugin->{'system'}->{'script_name'} = '/cgi-bin/bigsdb.pl';
+	my $stats = BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'ATGAAA', weight => 2 } ],
+		{ translation_table => 11 } );
+	my $exports = $plugin->_get_isolate_export_files('BIGSdb_12345');
+	my $html    = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_isolate_codon_downloads( $stats, 'occurrences', $exports );
+	}
+	my $sections = () = $html =~ /id="resultsfooter"/gx;
+	is( $sections, 1, 'Single Downloads section' );
+	my $file_count = () = $html =~ /class="file_output"/gx;
+	is( $file_count, 4, 'Two statistical and two sequence downloads' );
+	like( $html, qr/Codon\ usage\ summary/x,     'Codon summary retained' );
+	like( $html, qr/export=alleles"/x,           'Allele FASTA download included' );
+	like( $html, qr/export=allele_membership"/x, 'Membership download included' );
+};
+subtest 'Sequence downloads available without valid codons' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $dataset = {
+		job_id  => 'BIGSdb_12345',
+		locus   => 'test_locus',
+		records => [ { id => 'sequence_1', sequence => 'NNN', weight => 2 } ]
+	};
+	my $html = q();
+	{
+		no warnings qw(redefine once);
+		local *BIGSdb::Plugins::LocusExplorer::_print_isolate_codon_summary = sub {
+			return;
+		};
+		local *BIGSdb::Plugins::LocusExplorer::print_bad_status = sub {
+			return;
+		};
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_isolate_codon_usage( $dataset, { orf => 1 } );
+	}
+	like( $html, qr/id="resultsfooter"/x, 'Downloads section retained' );
+	my $file_count = () = $html =~ /class="file_output"/gx;
+	is( $file_count, 2, 'Only sequence and membership downloads available' );
+	like( $html, qr/export=alleles"/x,           'Allele FASTA download retained' );
+	like( $html, qr/export=allele_membership"/x, 'Membership download retained' );
+};
+subtest 'Empty translations retain appropriate sequence downloads' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $exports = $plugin->_get_isolate_export_files( 'BIGSdb_12345', 'BIGSdb_67890', 'translate', 0 );
+	is_deeply(
+		[ map { $_->{'filename'} } @$exports ],
+		[ 'BIGSdb_12345_alleles.fasta', 'BIGSdb_12345_allele_membership.tsv', 'BIGSdb_67890_protein_membership.tsv' ],
+		'Original alleles and provenance available without empty protein FASTA files'
+	);
 };
 done_testing;

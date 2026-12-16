@@ -4308,8 +4308,11 @@ sub get_file_output {
 	  . q(<div style="width:90%;margin:5px 0;vertical-align:middle">)
 	  . qq(<a href="$url">$description</a>);
 	$buffer .= qq( - $comments) if $comments;
-	my $size = -s "$self->{'config'}->{'tmp_dir'}/$filename" // 0;
+	my $size = 0;
 
+	if ( !$options->{'on_demand'} ) {
+		$size = -s "$self->{'config'}->{'tmp_dir'}/$filename" // 0;
+	}
 	if ( $size > 1024 * 1024 ) {
 		my $size_in_MB = BIGSdb::Utils::decimal_place( $size / ( 1024 * 1024 ), 1 );
 		$buffer .= qq( ($size_in_MB MB));

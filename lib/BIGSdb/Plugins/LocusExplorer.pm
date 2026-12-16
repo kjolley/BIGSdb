@@ -1757,8 +1757,8 @@ sub _print_completed_isolate_alignment {
 			job_id          => $job_id
 		}
 	);
-	$self->_print_isolate_variation_downloads( $sites, $weighting );
-	$self->_print_isolate_export_links( $params->{'acquisition_job_id'}, $job_id, 'align', 1 );
+	my $exports = $self->_get_isolate_export_files( $params->{'acquisition_job_id'}, $job_id, 'align', 1 );
+	$self->_print_isolate_variation_downloads( $sites, $weighting, $exports );
 	return 1;
 }
 
@@ -1809,8 +1809,9 @@ sub _print_completed_acquisition {
 	} else {
 		$self->print_bad_status( { message => q(This isolate analysis is not yet available.) } );
 	}
-	if ( $analysis eq 'overview' || $analysis eq 'codon' ) {
-		$self->_print_isolate_export_links($job_id);
+	if ( $analysis eq 'overview' ) {
+		my $exports = $self->_get_isolate_export_files($job_id);
+		$self->_print_analysis_downloads( [], [], $exports );
 	}
 	return 1;
 }
@@ -2685,7 +2686,8 @@ sub _print_variation_downloads {
 }
 
 sub _print_analysis_downloads {
-	my ( $self, $fasta_files, $text_files ) = @_;
+	my ( $self, $fasta_files, $text_files, $export_files ) = @_;
+	$export_files //= [];
 	my @buffer;
 	foreach my $file (@$fasta_files) {
 		next if !@{ $file->{'records'} };
@@ -2710,9 +2712,14 @@ sub _print_analysis_downloads {
 			}
 		  );
 	}
+	push @buffer, map { $self->get_file_output($_) } @$export_files;
 	return if !@buffer;
 	say q(<div class="box" id="resultsfooter">);
 	say q(<h3>Downloads</h3>);
+	if (@$export_files) {
+		say q(<p class="comment">Sequence files contain distinct alleles or proteins. )
+		  . q(Membership files retain all associated allele designation occurrences.</p>);
+	}
 	say q(<div class="grid scrollable">);
 	say $_ foreach @buffer;
 	say q(</div><div style="clear:both"></div></div>);
@@ -2740,7 +2747,9 @@ sub _print_completed_isolate_translation {
 	$self->_print_isolate_translation_summary( $locus, $resources );
 	if ( !@{ $resources->{'sites'} } ) {
 		$self->print_bad_status( { message => q(No non-empty protein sequences are available for analysis.) } );
-		$self->_print_isolate_export_links( $task->{'params'}->{'acquisition_job_id'}, $job_id, 'translate', 0 );
+		my $exports =
+		  $self->_get_isolate_export_files( $task->{'params'}->{'acquisition_job_id'}, $job_id, 'translate', 0 );
+		$self->_print_analysis_downloads( [], [], $exports );
 		return 1;
 	}
 	$self->_print_isolate_protein_characteristics( $locus, $resources->{'protein_groups'}, $weighting );
@@ -2765,8 +2774,9 @@ sub _print_completed_isolate_translation {
 			job_id          => $job_id
 		}
 	);
-	$self->_print_isolate_variation_downloads( $resources->{'sites'}, $weighting );
-	$self->_print_isolate_export_links( $task->{'params'}->{'acquisition_job_id'}, $job_id, 'translate', 1 );
+	my $exports =
+	  $self->_get_isolate_export_files( $task->{'params'}->{'acquisition_job_id'}, $job_id, 'translate', 1 );
+	$self->_print_isolate_variation_downloads( $resources->{'sites'}, $weighting, $exports );
 	return 1;
 }
 
@@ -3183,7 +3193,7 @@ sub _print_overview_downloads {
 }
 
 sub _print_isolate_variation_downloads {
-	my ( $self, $sites, $weighting ) = @_;
+	my ( $self, $sites, $weighting, $exports ) = @_;
 	return if !@$sites;
 	my $prefix = BIGSdb::Utils::get_random();
 	my $label =
@@ -3202,7 +3212,7 @@ sub _print_isolate_variation_downloads {
 			rows     => $self->_get_variation_residue_rows($sites)
 		}
 	];
-	$self->_print_analysis_downloads( [], $text_files );
+	$self->_print_analysis_downloads( [], $text_files, $exports );
 	return;
 }
 
@@ -4228,13 +4238,15 @@ sub _print_isolate_codon_usage {
 		}
 	);
 	$self->_print_isolate_codon_summary( $dataset->{'locus'}, $stats, $weighting );
+	my $exports = $self->_get_isolate_export_files( $dataset->{'job_id'} );
 	if ( !$stats->{'valid_codon_count'} ) {
 		$self->print_bad_status( { message => q(No unambiguous codons are available for analysis.) } );
+		$self->_print_analysis_downloads( [], [], $exports );
 		return;
 	}
 	$self->_print_isolate_codon_charts($stats);
 	$self->_print_isolate_codon_table($stats);
-	$self->_print_isolate_codon_downloads( $stats, $weighting );
+	$self->_print_isolate_codon_downloads( $stats, $weighting, $exports );
 	return;
 }
 
@@ -4493,7 +4505,7 @@ sub _get_isolate_codon_summary_rows {
 }
 
 sub _print_isolate_codon_downloads {
-	my ( $self, $stats, $weighting ) = @_;
+	my ( $self, $stats, $weighting, $exports ) = @_;
 	my $prefix     = BIGSdb::Utils::get_random();
 	my $label      = $self->_get_isolate_weighting_label($weighting);
 	my $text_files = [
@@ -4508,7 +4520,7 @@ sub _print_isolate_codon_downloads {
 			rows     => $self->_get_isolate_codon_summary_rows( $stats, $weighting )
 		}
 	];
-	$self->_print_analysis_downloads( [], $text_files );
+	$self->_print_analysis_downloads( [], $text_files, $exports );
 	return;
 }
 
@@ -5375,31 +5387,45 @@ sub _print_isolate_export_fasta {
 
 sub _print_isolate_export_membership {
 	my ( $self, $plan ) = @_;
-	say join "\t", qw(
-	  fasta_id
-	  sequence_group
-	  protein_group
-	  isolate_id
-	  allele_id
-	  status
-	);
-	my $membership = $plan->{'membership'};
+	if ( $plan->{'translated'} ) {
+		$self->_print_protein_export_membership($plan);
+	} else {
+		$self->_print_allele_export_membership($plan);
+	}
+	return;
+}
 
+sub _print_allele_export_membership {
+	my ( $self, $plan ) = @_;
+	my $fasta_ids        = $plan->{'allele_fasta_ids'};
+	my $include_fasta_id = any { $_ ne $fasta_ids->{$_} } keys %$fasta_ids;
+	my @fields           = qw(allele_id isolate_id);
+	push @fields, 'fasta_id' if $include_fasta_id;
+	say join "\t", @fields;
+	my $membership = $plan->{'membership'};
 	foreach my $sequence_id ( sort keys %$membership ) {
 		foreach my $member ( @{ $membership->{$sequence_id} } ) {
 			my $allele_id = $member->{'allele_id'};
-			my $fasta_id;
-			my $protein_group = q();
-			my $status        = 'included';
-			if ( $plan->{'translated'} ) {
-				my $group = $plan->{'sequence_groups'}->{$sequence_id};
-				$fasta_id      = $group->{'fasta_id'};
-				$protein_group = $group->{'protein_group'};
-				$status        = 'empty_translation' if !length $fasta_id;
-			} else {
-				$fasta_id = $plan->{'allele_fasta_ids'}->{$allele_id};
-			}
-			say join "\t", $fasta_id, $sequence_id, $protein_group, $member->{'isolate_id'}, $allele_id, $status;
+			my @row       = ( $allele_id, $member->{'isolate_id'} );
+			push @row, $fasta_ids->{$allele_id} if $include_fasta_id;
+			say join "\t", @row;
+		}
+	}
+	return;
+}
+
+sub _print_protein_export_membership {
+	my ( $self, $plan ) = @_;
+	say join "\t", qw(protein_group allele_id isolate_id status);
+	my $membership = $plan->{'membership'};
+	foreach my $sequence_id ( sort keys %$membership ) {
+		my $group = $plan->{'sequence_groups'}->{$sequence_id};
+		my $status =
+		  length $group->{'fasta_id'}
+		  ? 'included'
+		  : 'empty_translation';
+		foreach my $member ( @{ $membership->{$sequence_id} } ) {
+			say join "\t", $group->{'protein_group'}, $member->{'allele_id'}, $member->{'isolate_id'}, $status;
 		}
 	}
 	return;
@@ -5431,9 +5457,9 @@ sub _sequence_download {
 	return;
 }
 
-sub _print_isolate_export_links {
+sub _get_isolate_export_files {
 	my ( $self, $acquisition_id, $alignment_id, $operation, $has_alignment ) = @_;
-	return if !defined $acquisition_id;
+	return [] if !defined $acquisition_id;
 	my @exports = map { [ $acquisition_id, $_ ] } qw(alleles allele_membership);
 	if ( defined $alignment_id ) {
 		if ( $operation eq 'align' ) {
@@ -5445,11 +5471,7 @@ sub _print_isolate_export_links {
 			push @exports, [ $alignment_id, 'protein_membership' ];
 		}
 	}
-	say q(<div class="box">);
-	say q(<h3>Sequence downloads</h3>);
-	say q(<p class="comment">Sequence files contain distinct alleles or proteins. )
-	  . q(Membership files retain all associated allele designation occurrences.</p>);
-	say q(<ul>);
+	my @files;
 	foreach my $export (@exports) {
 		my ( $job_id, $type ) = @$export;
 		my $spec        = $self->_get_isolate_export_spec($type);
@@ -5459,14 +5481,15 @@ sub _print_isolate_export_links {
 		my $url =
 			"$script?db=$db&page=plugin&name=LocusExplorer"
 		  . "&function=sequenceDownload&job_id=$encoded_job&export=$type";
-		$url = CGI::escapeHTML($url);
-		say qq(<li><a href="$url">$spec->{'label'}</a></li>);
+		push @files,
+		  {
+			filename    => "${job_id}_$spec->{'filename'}",
+			description => $spec->{'label'},
+			url         => CGI::escapeHTML($url),
+			on_demand   => 1
+		  };
 	}
-	say q(</ul>);
-	say q(<p class="comment">Downloads remain available while the analysis resources )
-	  . q(exist and the selected isolates remain accessible.</p>);
-	say q(</div>);
-	return;
+	return \@files;
 }
 
 sub _get_membership_sequence_ids {

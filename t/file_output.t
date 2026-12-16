@@ -69,4 +69,34 @@ subtest 'File size' => sub {
 	my $html = $page->get_file_output( { filename => 'large.txt' } );
 	like( $html, qr/\(2(?:\.0)?[ ]MB\)/x, 'File size displayed' );
 };
+subtest 'On-demand file output' => sub {
+	my $endpoint_page = bless {}, 'BIGSdb::Page';
+	my $html          = $endpoint_page->get_file_output(
+		{
+			filename    => 'alleles.fasta',
+			description => 'Distinct allele sequences',
+			url         => '/cgi-bin/bigsdb.pl?function=sequenceDownload&amp;export=alleles',
+			on_demand   => 1
+		}
+	);
+	like( $html, qr/class="file_output"/x, 'Standard file output class' );
+	like(
+		$html,
+		qr{href="/cgi-bin/bigsdb\.pl\?function=sequenceDownload&amp;export=alleles"}x,
+		'Authorised endpoint URL retained'
+	);
+	ok( index( $html, FASTA_FILE ) >= 0, 'Standard FASTA icon' );
+	unlike( $html, qr/\bMB\)/x, 'No physical file size displayed' );
+	unlike( $html, qr{/tmp/}x,  'No temporary file URL' );
+};
+subtest 'On-demand output ignores coincidentally named temporary files' => sub {
+	my $html = $page->get_file_output(
+		{
+			filename  => 'large.txt',
+			url       => '/cgi-bin/bigsdb.pl?function=sequenceDownload',
+			on_demand => 1
+		}
+	);
+	unlike( $html, qr/\bMB\)/x, 'Unrelated temporary file size not displayed' );
+};
 done_testing;
