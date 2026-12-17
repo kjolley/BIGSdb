@@ -601,10 +601,8 @@ sub run {
 			$self->print_bad_status( { message => q(No locus selected.), navbar => 1 } );
 			return;
 		}
-		say q(<p class="le_intro">Explore sequence diversity, molecular characteristics )
-		  . q(and functional variation at individual loci.</p>);
+		$self->print_info_panel;
 		$self->_print_initial_locus_selection( $display_loci, $cleaned );
-		$self->_print_initial_features;
 		return;
 	}
 	my $locus = $self->_get_selected_locus($display_loci);
@@ -1430,7 +1428,7 @@ sub _get_authorised_sequence_job {
 	return if $job_id !~ /\ABIGSdb_[0-9_]+\z/x;
 	my $manager = $self->{'jobManager'};
 	return if !$manager;
-	my $job     = $manager->get_job($job_id);
+	my $job = $manager->get_job($job_id);
 	return if !$job;
 	return if $job->{'module'} ne $module;
 	return if $job->{'dbase_config'} ne $self->{'instance'};
@@ -3382,38 +3380,21 @@ sub _write_analysis_fasta {
 	return 1;
 }
 
-sub _print_initial_features {
+sub print_info_panel {
 	my ($self) = @_;
-	my @features = (
-		{
-			title       => 'Overview',
-			icon        => 'fa-chart-column',
-			description => 'Explore sequence lengths, composition, diversity and dataset characteristics.'
-		},
-		{
-			title       => 'Variation',
-			icon        => 'fa-align-left',
-			description => 'Identify polymorphic sites and conserved regions, examine sequence diversity '
-			  . 'and explore individual residues.'
-		},
-		{
-			title       => 'Translation',
-			icon        => 'fa-dna',
-			description => 'Investigate protein diversity, amino acid variation and synonymous codon usage.'
-		}
-	);
-	say q(<div class="box le_initial_features">);
-	say q(<h2>Explore your sequences</h2>);
-	say q(<div class="le_feature_grid">);
-	foreach my $feature (@features) {
-		say q(<div class="le_feature">);
-		say qq(<span class="fas $feature->{'icon'} le_feature_icon" aria-hidden="true"></span>);
-		say qq(<h3>$feature->{'title'}</h3>);
-		say qq(<p>$feature->{'description'}</p>);
-		say q(</div>);
-	}
-	say q(</div>);
-	say q(<p class="comment">Available analyses depend on the selected locus and database configuration.</p>);
+	say q(<div class="box" id="resultspanel">);
+	say q(<p>Locus Explorer enables you to investigate sequence diversity )
+	  . q(and molecular characteristics at individual loci.</p>);
+	say q(<p>The following analyses are available:</p>);
+	say q(<ul>);
+	say q(<li><strong>Overview:</strong> Sequence lengths, residue composition ) . q(and GC content.</li>);
+	say q(<li><strong>Variation:</strong> Polymorphic sites, conserved regions, )
+	  . q(sequence alignments and residue membership.</li>);
+	say q(<li><strong>Codon usage:</strong> Synonymous codon usage and GC content )
+	  . q(at individual codon positions.</li>);
+	say q(<li><strong>Translation:</strong> Protein diversity, amino acid ) . q(composition and variation.</li>);
+	say q(</ul>);
+	say q(<p class="comment">Available analyses depend on the selected locus ) . q(and database configuration.</p>);
 	say q(</div>);
 	return;
 }
@@ -3422,6 +3403,7 @@ sub _print_initial_locus_selection {
 	my ( $self, $display_loci, $cleaned ) = @_;
 	my $q = $self->{'cgi'};
 	say q(<div class="box locus_explorer_selection" id="queryform">);
+	say q(<p>Select a locus to analyse.</p>);
 	say $q->start_form( -id => 'locus_explorer_initial_form' );
 	$q->param( function => 'snp' );
 	say $q->hidden($_) foreach qw(db page name function);
@@ -3442,7 +3424,6 @@ sub _print_initial_locus_selection {
 		-required => 1
 	);
 	say q(</div></div>);
-	say q(<p>Select a locus to explore its sequence diversity and characteristics.</p>);
 	say q(<button type="submit" class="small_submit" id="locus_explorer_start">);
 	say q(<span class="fas fa-search" aria-hidden="true"></span> Explore locus</button>);
 	say $q->end_form;
