@@ -13,7 +13,7 @@ use BIGSdb::SequenceAnalysis qw(get_site_stats);
 Log::Log4perl->easy_init($OFF);
 {
 
-	package MockAsyncJobManager;
+	package MockAsyncJobManager;    ## no critic (Modules::ProhibitMultiplePackages)
 
 	sub get_job {
 		my ( $self, $job_id ) = @_;
@@ -63,7 +63,7 @@ Log::Log4perl->easy_init($OFF);
 }
 {
 
-	package MockAsyncDatastore;
+	package MockAsyncDatastore;    ## no critic (Modules::ProhibitMultiplePackages)
 
 	sub get_locus_list {
 		return ( ['test_locus'], {} );
@@ -103,7 +103,7 @@ Log::Log4perl->easy_init($OFF);
 }
 {
 
-	package MockAsyncLocusExplorer;
+	package MockAsyncLocusExplorer;    ## no critic (Modules::ProhibitMultiplePackages)
 	use parent qw(BIGSdb::Plugins::LocusExplorer);
 
 	sub get_analysis_owner {
@@ -115,13 +115,13 @@ Log::Log4perl->easy_init($OFF);
 		return;
 	}
 
-	sub _print_variation_results {
+	sub _print_variation_results {     ## no critic (Subroutines::ProhibitUnusedPrivateSubroutines)
 		my ( $self, $locus, $records, $options ) = @_;
 		$self->{'rendered_job'} = $options->{'job_id'};
 		return;
 	}
 
-	sub _print_alignment_wait {
+	sub _print_alignment_wait {        ## no critic (Subroutines::ProhibitUnusedPrivateSubroutines)
 		my ( $self, $job_id, $count, $options ) = @_;
 		$self->{'waiting_job'}     = $job_id;
 		$self->{'waiting_count'}   = $count;
@@ -2745,19 +2745,19 @@ subtest 'Isolate Codon usage summary formatting' => sub {
 	{
 		open( my $fh, '>', \$html ) or die $!;
 		local *STDOUT = $fh;
-		$plugin->_print_isolate_codon_summary( 'test_locus', $stats, 'occurrences' );
+		$plugin->_print_codon_summary( 'test_locus', $stats, 'occurrences' );
 	}
-	like( $html, qr/isolate_codon_summary/x, 'Summary rendered' );
-	like( $html, qr/100,000/x,               'Occurrence count formatted' );
-	like( $html, qr/200,000/x,               'Codon count formatted' );
-	like( $html, qr/Allele\ occurrences/x,   'Weighting identified' );
-	like( $html, qr/genetic\ code:\ 11/x,    'Default genetic code displayed' );
+	like( $html, qr/codon_summary/x,       'Summary rendered' );
+	like( $html, qr/100,000/x,             'Occurrence count formatted' );
+	like( $html, qr/200,000/x,             'Codon count formatted' );
+	like( $html, qr/Allele\ occurrences/x, 'Weighting identified' );
+	like( $html, qr/genetic\ code:\ 11/x,  'Default genetic code displayed' );
 };
 subtest 'Weighted isolate Codon usage chart data' => sub {
 	my $plugin = make_versioned_isolate_plugin();
 	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage(
 		[ { sequence => 'GCA', weight => 3 }, { sequence => 'AAT', weight => 1 } ] );
-	my $charts = $plugin->_get_isolate_codon_chart_data($stats);
+	my $charts = $plugin->_get_codon_chart_data($stats);
 	my %charts = map { $_->{'id'} => $_ } @$charts;
 	is( scalar @$charts, 3, 'Three codon usage charts' );
 	is_deeply(
@@ -2784,14 +2784,14 @@ subtest 'Weighted isolate Codon usage chart data' => sub {
 subtest 'Codon usage downloads preserve numerical values' => sub {
 	my $plugin = make_versioned_isolate_plugin();
 	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'AAAGCT', weight => 10_000 } ] );
-	my $rows   = $plugin->_get_isolate_codon_rows($stats);
+	my $rows   = $plugin->_get_codon_rows($stats);
 	is( scalar @$rows, 65, 'Header and all 64 codons' );
 	my ($aaa) = grep { $_->[0] eq 'AAA' } @$rows;
 	is( $aaa->[5], 10_000, 'Count remains numerical' );
 	is( $aaa->[2], 1,      'Synonymous fraction retained' );
 	is( $aaa->[3], 500,    'Frequency retained' );
 	is( $aaa->[4], 2,      'RSCU retained' );
-	my $summary = $plugin->_get_isolate_codon_summary_rows( $stats, 'occurrences' );
+	my $summary = $plugin->_get_codon_summary_rows( $stats, 'occurrences' );
 	my %summary = map { $_->[0] => $_->[1] } @$summary;
 	is( $summary{'Weighting'},         'occurrences', 'Weighting exported' );
 	is( $summary{'valid_codon_count'}, 20_000,        'Unformatted count exported' );
@@ -2851,7 +2851,7 @@ subtest 'Isolate Codon usage reuses acquisition across weighting modes' => sub {
 					orf             => 1
 				};
 			};
-			local *BIGSdb::Plugins::LocusExplorer::_print_isolate_codon_downloads = sub {
+			local *BIGSdb::Plugins::LocusExplorer::_print_codon_downloads = sub {
 				return;
 			};
 			local *BIGSdb::Plugins::LocusExplorer::_start_alignment = sub {
@@ -2861,7 +2861,7 @@ subtest 'Isolate Codon usage reuses acquisition across weighting modes' => sub {
 			local *STDOUT = $fh;
 			$plugin->_start_acquisition( make_acquisition_context() );
 		}
-		like( $html, qr/isolate_codon_summary/x, "Codon usage rendered for $weighting" );
+		like( $html, qr/codon_summary/x, "Codon usage rendered for $weighting" );
 		is( $manager->{'add_job_calls'} // 0, 0, "No new job for $weighting" );
 	}
 };
@@ -2913,7 +2913,7 @@ subtest 'Codon chart colouring respects genetic code' => sub {
 	foreach my $table ( 11, 4 ) {
 		my $stats =
 		  BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'TGATGG' } ], { translation_table => $table } );
-		my $charts = $plugin->_get_isolate_codon_chart_data($stats);
+		my $charts = $plugin->_get_codon_chart_data($stats);
 		my ($rscu) = grep { $_->{'id'} eq 'locus_codon_rscu_chart' } @$charts;
 		my ($tga)  = grep { $_->{'label'} =~ /\ATGA\s/x } @{ $rscu->{'data'} };
 		ok( $tga, "TGA present under genetic code $table" );
@@ -2923,7 +2923,7 @@ subtest 'Codon chart colouring respects genetic code' => sub {
 subtest 'Codon property chart JavaScript generation' => sub {
 	my $plugin = make_versioned_isolate_plugin();
 	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'AAAGCT' } ] );
-	my $charts = $plugin->_get_isolate_codon_chart_data($stats);
+	my $charts = $plugin->_get_codon_chart_data($stats);
 	foreach my $chart (@$charts) {
 		my $javascript = $plugin->_get_overview_chart_javascript($chart);
 		if ( $chart->{'property_colouring'} ) {
@@ -2936,7 +2936,7 @@ subtest 'Codon property chart JavaScript generation' => sub {
 subtest 'Codon charts render shared colouring controls' => sub {
 	my $plugin = make_versioned_isolate_plugin();
 	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage( [ { sequence => 'AAAGCT' } ] );
-	my $charts = $plugin->_get_isolate_codon_chart_data($stats);
+	my $charts = $plugin->_get_codon_chart_data($stats);
 	my $html   = q();
 	{
 		open( my $fh, '>', \$html ) or die $!;
@@ -2956,7 +2956,7 @@ subtest 'Codon table uses standard query result styling' => sub {
 	{
 		open( my $fh, '>', \$html ) or die $!;
 		local *STDOUT = $fh;
-		$plugin->_print_isolate_codon_table($stats);
+		$plugin->_print_codon_table($stats);
 	}
 	like( $html, qr/<table\ class="resultstable\ tablesorter">/x, 'Standard result table spacing and sorting' );
 	my @rows = $html =~ /<tr><td>/gx;
@@ -4335,19 +4335,29 @@ subtest 'Sequence exports independent of analytical weighting' => sub {
 	}
 };
 subtest 'Incomplete or inconsistent export provenance rejected' => sub {
-	my $plugin = make_versioned_isolate_plugin();
-	foreach my $case (qw(missing_group incorrect_weight missing_allele duplicate_group)) {
-		my $resource   = make_isolate_inspection_resource();
-		my $membership = make_isolate_inspection_membership();
-		if ( $case eq 'missing_group' ) {
+	my $plugin    = make_versioned_isolate_plugin();
+	my %mutations = (
+		missing_group => sub {
+			my ( $resource, $membership ) = @_;
 			delete $membership->{'sequence_1'};
-		} elsif ( $case eq 'incorrect_weight' ) {
+		},
+		incorrect_weight => sub {
+			my ($resource) = @_;
 			$resource->{'records'}->[0]->{'weight'} = 10;
-		} elsif ( $case eq 'missing_allele' ) {
+		},
+		missing_allele => sub {
+			my ( $resource, $membership ) = @_;
 			delete $membership->{'sequence_1'}->[0]->{'allele_id'};
-		} elsif ( $case eq 'duplicate_group' ) {
+		},
+		duplicate_group => sub {
+			my ($resource) = @_;
 			push @{ $resource->{'records'} }, $resource->{'records'}->[0];
 		}
+	);
+	foreach my $case ( sort keys %mutations ) {
+		my $resource   = make_isolate_inspection_resource();
+		my $membership = make_isolate_inspection_membership();
+		$mutations{$case}->( $resource, $membership );
 		ok(
 			!$plugin->_get_isolate_export_plan(
 				{
@@ -4383,23 +4393,34 @@ subtest 'Protein export rejected after isolate visibility changes' => sub {
 		qr/\AERROR:/x, 'Protein membership download revalidates acquisition visibility' );
 };
 subtest 'Sequence downloads require correct ownership and database' => sub {
-	foreach my $case (qw(username instance session expired unfinished)) {
-		my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
-		my $manager = $plugin->{'jobManager'};
-		if ( $case eq 'username' ) {
+	my %mutations = (
+		username => sub {
+			my ($plugin) = @_;
 			$plugin->{'username'} = 'other_user';
-		} elsif ( $case eq 'instance' ) {
+		},
+		instance => sub {
+			my ($plugin) = @_;
 			$plugin->{'instance'} = 'other_db';
-		} elsif ( $case eq 'session' ) {
+		},
+		session => sub {
+			my ($plugin) = @_;
 			$plugin->{'analysis_owner'} = {
 				type   => 'session',
 				digest => 'other_session'
 			};
-		} elsif ( $case eq 'expired' ) {
-			delete $manager->{'jobs'}->{$job_id};
-		} elsif ( $case eq 'unfinished' ) {
-			$manager->{'jobs'}->{$job_id}->{'status'} = 'started';
+		},
+		expired => sub {
+			my ( $plugin, $job_id ) = @_;
+			delete $plugin->{'jobManager'}->{'jobs'}->{$job_id};
+		},
+		unfinished => sub {
+			my ( $plugin, $job_id ) = @_;
+			$plugin->{'jobManager'}->{'jobs'}->{$job_id}->{'status'} = 'started';
 		}
+	);
+	foreach my $case ( sort keys %mutations ) {
+		my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+		$mutations{$case}->( $plugin, $job_id );
 		$plugin->{'cgi'}->param( export => 'allele_membership' );
 		like( capture_sequence_download($plugin), qr/\AERROR:/x, "$case download rejected" );
 	}
@@ -4519,7 +4540,7 @@ subtest 'Isolate codon downloads combine statistics and sequence exports' => sub
 	{
 		open( my $fh, '>', \$html ) or die $!;
 		local *STDOUT = $fh;
-		$plugin->_print_isolate_codon_downloads( $stats, 'occurrences', $exports );
+		$plugin->_print_codon_downloads( $stats, 'occurrences', $exports );
 	}
 	my $sections = () = $html =~ /id="resultsfooter"/gx;
 	is( $sections, 1, 'Single Downloads section' );
@@ -4539,7 +4560,7 @@ subtest 'Sequence downloads available without valid codons' => sub {
 	my $html = q();
 	{
 		no warnings qw(redefine once);
-		local *BIGSdb::Plugins::LocusExplorer::_print_isolate_codon_summary = sub {
+		local *BIGSdb::Plugins::LocusExplorer::_print_codon_summary = sub {
 			return;
 		};
 		local *BIGSdb::Plugins::LocusExplorer::print_bad_status = sub {
@@ -4727,15 +4748,160 @@ subtest 'Isolate detailed frequencies respect analytical weighting' => sub {
 };
 subtest 'Invalid frequency table inputs rejected' => sub {
 	my $plugin = make_plugin();
-
 	foreach my $freqs ( undef, [], {} ) {
-		my ( $html, $filename ) =
-		  $plugin->get_freq_table(
-			$freqs, { data_type => 'DNA' }
-		  );
-
+		my ( $html, $filename ) = $plugin->get_freq_table( $freqs, { data_type => 'DNA' } );
 		ok( !defined $html,     'No frequency table generated' );
 		ok( !defined $filename, 'No frequency file generated' );
 	}
+};
+subtest 'Sequence definition codon usage does not require EMBOSS' => sub {
+	my $plugin = make_plugin();
+	delete $plugin->{'config'}->{'emboss_path'};
+	my $locus_info = {
+		data_type       => 'DNA',
+		coding_sequence => 1
+	};
+	{
+		no warnings qw(redefine once);
+		local *BIGSdb::Plugins::LocusExplorer::_does_seq_length_vary = sub {
+			return 0;
+		};
+		my $analyses = $plugin->_get_available_analyses( 'test_locus', $locus_info, ['1'] );
+		ok( scalar grep { $_ eq 'codon' } @$analyses, 'Codon usage available without EMBOSS' );
+		$locus_info->{'coding_sequence'} = 0;
+		$analyses = $plugin->_get_available_analyses( 'test_locus', $locus_info, ['1'] );
+		ok( !( grep { $_ eq 'codon' } @$analyses ), 'Codon usage unavailable for non-coding loci' );
+		$locus_info->{'data_type'}       = 'peptide';
+		$locus_info->{'coding_sequence'} = 1;
+		$analyses                        = $plugin->_get_available_analyses( 'test_locus', $locus_info, ['1'] );
+		ok( !( grep { $_ eq 'codon' } @$analyses ), 'Codon usage unavailable for peptide loci' );
+	}
+};
+subtest 'Sequence definition codon usage metrics' => sub {
+	my $plugin = make_plugin();
+	my $stats  = BIGSdb::SequenceAnalysis::get_codon_usage(
+		[ { id => '1', sequence => 'ATGAAA' }, { id => '2', sequence => 'ATGAAG' } ] );
+	my $metrics = $plugin->_get_codon_metrics( $stats, 'allele_definitions' );
+	my %values  = map { $_->[0] => $_->[1] } @$metrics;
+	is( $values{'Allele definitions analysed'}, 2, 'Each allele definition contributes once' );
+	is( $values{'Unambiguous codons'},          4, 'Correct total codon count' );
+	ok( !exists $values{'Allele occurrences analysed'}, 'No isolate-specific metric label' );
+};
+subtest 'Sequence definition codon usage respects ORF and genetic code' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'system'}->{'codon_table'} = 4;
+	my $stats;
+	my $weighting;
+	{
+		no warnings qw(redefine once);
+		local *BIGSdb::Plugins::LocusExplorer::_print_codon_summary = sub {
+			( undef, undef, $stats, $weighting ) = @_;
+			return;
+		};
+		local *BIGSdb::Plugins::LocusExplorer::_print_codon_charts = sub {
+			return;
+		};
+		local *BIGSdb::Plugins::LocusExplorer::_print_codon_table = sub {
+			return;
+		};
+		local *BIGSdb::Plugins::LocusExplorer::_print_codon_downloads = sub {
+			return;
+		};
+		$plugin->_print_codon_usage(
+			'test_locus',
+			[ { id => '1', sequence => 'ATGATGG' } ],
+			{ orf => 2 },
+			'allele_definitions'
+		);
+	}
+	is( $stats->{'orf'},               2,                    'Locus ORF applied' );
+	is( $stats->{'translation_table'}, 4,                    'Configured genetic code applied' );
+	is( $weighting,                    'allele_definitions', 'Correct analytical weighting' );
+	my %codons = map { $_->{'codon'} => $_ } @{ $stats->{'codons'} };
+	is( $codons{'TGA'}->{'count'},      1,   'Correct first codon' );
+	is( $codons{'TGG'}->{'count'},      1,   'Correct second codon' );
+	is( $codons{'TGA'}->{'amino_acid'}, 'W', 'Alternative genetic code respected' );
+};
+subtest 'Sequence definition codon usage renders shared analysis' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'config'}->{'tmp_dir'} = tempdir( CLEANUP => 1 );
+	delete $plugin->{'config'}->{'emboss_path'};
+	my $context = {
+		locus      => 'test_locus',
+		locus_info => {
+			data_type       => 'DNA',
+			coding_sequence => 1,
+			orf             => 1
+		},
+		selection => {
+			mode       => 'custom',
+			allele_ids => [ '1', '2' ]
+		},
+		analysis => 'codon'
+	};
+	my $html = q();
+	{
+		no warnings qw(redefine once);
+		local *BIGSdb::Plugins::LocusExplorer::_get_defined_allele_records = sub {
+			return [ { id => '1', sequence => 'ATGAAA' }, { id => '2', sequence => 'ATGAAG' } ];
+		};
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_dispatch_analysis($context);
+	}
+	like( $html, qr/id="codon_summary"/x,            'Codon summary rendered' );
+	like( $html, qr/Allele\ definitions\ analysed/x, 'Correct sequence definition terminology' );
+	like( $html, qr/locus_codon_gc_chart/x,          'GC content chart rendered' );
+	like( $html, qr/locus_codon_amino_acid_chart/x,  'Amino acid composition chart rendered' );
+	like( $html, qr/locus_codon_rscu_chart/x,        'RSCU chart rendered' );
+	like( $html, qr/id="le_codon_colouring"/x,       'Amino acid property colouring available' );
+	like( $html, qr/id="codon_table"/x,              'Codon usage table rendered' );
+	my $sections = () = $html =~ /id="resultsfooter"/gx;
+	is( $sections, 1, 'Single Downloads section' );
+	my $files = () = $html =~ /class="file_output"/gx;
+	is( $files, 2, 'Both statistical downloads available' );
+	unlike( $html, qr/export=allele_membership/x,   'No isolate-specific membership export' );
+	unlike( $html, qr/EMBOSS\ is\ not\ installed/x, 'No EMBOSS dependency' );
+};
+subtest 'Codon statistics identical for equivalent analytical weights' => sub {
+	my $plugin             = make_plugin();
+	my $definition_records = [ { id => '1', sequence => 'ATGAAA' }, { id => '2', sequence => 'ATGAAG' } ];
+	my $isolate_records    = [
+		{ id => 'sequence_1', sequence => 'ATGAAA', weight => 1 },
+		{ id => 'sequence_2', sequence => 'ATGAAG', weight => 1 }
+	];
+	my $definition_stats = BIGSdb::SequenceAnalysis::get_codon_usage($definition_records);
+	my $isolate_stats    = BIGSdb::SequenceAnalysis::get_codon_usage($isolate_records);
+	is_deeply(
+		$plugin->_get_codon_rows($definition_stats),
+		$plugin->_get_codon_rows($isolate_stats),
+		'Identical codon statistics for equivalent sequence sets'
+	);
+	is_deeply(
+		$plugin->_get_codon_chart_data($definition_stats),
+		$plugin->_get_codon_chart_data($isolate_stats),
+		'Identical chart data for equivalent sequence sets'
+	);
+};
+subtest 'Sequence definition codon usage handles unavailable sequences' => sub {
+	my $plugin = make_plugin();
+	my $html   = q();
+	{
+		no warnings qw(redefine once);
+		local *BIGSdb::Plugins::LocusExplorer::_get_defined_allele_records = sub {
+			return [];
+		};
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_codon(
+			{
+				locus      => 'test_locus',
+				locus_info => { data_type  => 'DNA' },
+				selection  => { allele_ids => ['1'] }
+			}
+		);
+	}
+	like( $html, qr/No\ sequences\ available\ for\ analysis/x, 'Unavailable sequences reported' );
+	unlike( $html, qr/id="codon_table"/x, 'No empty codon table' );
 };
 done_testing;

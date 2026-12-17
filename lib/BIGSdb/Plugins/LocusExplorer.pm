@@ -899,12 +899,9 @@ sub _get_available_analyses {
 	  || $self->{'config'}->{'mafft_path'};
 	my $can_align = !$length_varies || $aligner_available;
 	push @analyses, 'snp' if $can_align;
-	if ( $locus_info->{'data_type'} eq 'DNA' ) {
-		push @analyses, 'codon'
-		  if $self->{'config'}->{'emboss_path'};
-		push @analyses, 'translate'
-		  if $locus_info->{'coding_sequence'}
-		  && $self->{'config'}->{'jobs_db'};
+	if ( $locus_info->{'data_type'} eq 'DNA' && $locus_info->{'coding_sequence'} ) {
+		push @analyses, 'codon';
+		push @analyses, 'translate' if $self->{'config'}->{'jobs_db'};
 	}
 	return \@analyses;
 }
@@ -940,9 +937,7 @@ sub _print_analysis_navigation {
 
 sub _dispatch_analysis {
 	my ( $self, $context ) = @_;
-	my $analysis   = $context->{'analysis'};
-	my $locus      = $context->{'locus'};
-	my $allele_ids = $context->{'selection'}->{'allele_ids'};
+	my $analysis = $context->{'analysis'};
 	if ( $analysis eq 'overview' ) {
 		$self->_overview($context);
 		return;
@@ -952,7 +947,7 @@ sub _dispatch_analysis {
 		return;
 	}
 	if ( $analysis eq 'codon' ) {
-		$self->_codon( $locus, $allele_ids );
+		$self->_codon($context);
 		return;
 	}
 	if ( $analysis eq 'translate' ) {
@@ -1093,7 +1088,7 @@ sub _print_isolate_protein_characteristics {
 	my $records = $self->_get_weighted_protein_records( $groups, $weighting );
 	return if !@$records;
 	my $stats  = get_sequence_stats( $records, { data_type => 'peptide' } );
-	my $label  = $self->_get_isolate_weighting_label( $weighting, { translation => 1 } );
+	my $label  = $self->_get_weighting_label( $weighting, { translation => 1 } );
 	my $mean   = BIGSdb::Utils::decimal_place( $stats->{'mean_length'}, 2 );
 	my $median = $stats->{'median_length'};
 	say q(<div class="box" id="isolate_protein_characteristics">);
@@ -1153,7 +1148,7 @@ sub _get_overview_chart_data {
 	my $count_label = 'Alleles';
 	if ( $context->{'dataset'} ) {
 		$count_label =
-		  $self->_get_isolate_weighting_label( $context->{'weighting'}, { translation => $context->{'translation'} } );
+		  $self->_get_weighting_label( $context->{'weighting'}, { translation => $context->{'translation'} } );
 	}
 	if ( $stats->{'min_length'} != $stats->{'max_length'} ) {
 		my $unit =
@@ -3689,10 +3684,11 @@ sub _get_weighted_protein_records {
 	return \@records;
 }
 
-sub _get_isolate_weighting_label {
+sub _get_weighting_label {
 	my ( $self, $weighting, $options ) = @_;
 	$options //= {};
-	return 'Distinct proteins' if $weighting eq 'distinct_proteins';
+	return 'Allele definitions' if $weighting eq 'allele_definitions';
+	return 'Distinct proteins'  if $weighting eq 'distinct_proteins';
 	if ( $weighting eq 'distinct_sequences' ) {
 		return $options->{'translation'}
 		  ? 'Distinct nucleotide sequences'
@@ -4091,117 +4087,50 @@ sub _get_matching_profile_page {
 	};
 }
 
-sub _get_selected_alleles {
-	my ( $self, $locus, $allele_ids ) = @_;
-	my %selected = map { $_ => 1 } @$allele_ids;
-	my $alleles  = $self->{'datastore'}->run_query( 'SELECT allele_id,sequence FROM sequences WHERE locus=?',
-		$locus, { fetch => 'all_arrayref', slice => {} } );
-	my @seqs;
-	foreach my $allele (@$alleles) {
-		next if !$selected{ $allele->{'allele_id'} };
-		push @seqs, $allele->{'sequence'};
-	}
-	return \@seqs;
-}
-
 sub _print_isolate_codon_usage {
 	my ( $self, $dataset, $locus_info ) = @_;
 	my $weighting = $self->_get_isolate_weighting;
 	my $records   = $self->_get_weighted_dataset_records( $dataset, $weighting );
-	my $stats     = get_codon_usage(
+	my $exports   = $self->_get_isolate_export_files( $dataset->{'job_id'} );
+	$self->_print_codon_usage( $dataset->{'locus'}, $records, $locus_info, $weighting, $exports );
+	return;
+}
+
+sub _print_codon_usage {
+	my ( $self, $locus, $records, $locus_info, $weighting, $exports ) = @_;
+	my $stats = get_codon_usage(
 		$records,
 		{
 			orf               => $locus_info->{'orf'}               // 1,
 			translation_table => $self->{'system'}->{'codon_table'} // 11
 		}
 	);
-	$self->_print_isolate_codon_summary( $dataset->{'locus'}, $stats, $weighting );
-	my $exports = $self->_get_isolate_export_files( $dataset->{'job_id'} );
+	$self->_print_codon_summary( $locus, $stats, $weighting );
 	if ( !$stats->{'valid_codon_count'} ) {
 		$self->print_bad_status( { message => q(No unambiguous codons are available for analysis.) } );
 		$self->_print_analysis_downloads( [], [], $exports );
 		return;
 	}
-	$self->_print_isolate_codon_charts($stats);
-	$self->_print_isolate_codon_table($stats);
-	$self->_print_isolate_codon_downloads( $stats, $weighting, $exports );
+	$self->_print_codon_charts($stats);
+	$self->_print_codon_table($stats);
+	$self->_print_codon_downloads( $stats, $weighting, $exports );
 	return;
 }
 
 sub _codon {
-	my ( $self, $locus, $allele_ids ) = @_;
-	my $q = $self->{'cgi'};
-	say q(<h1>Codon Usage</h1>);
-	if ( !$self->{'config'}->{'emboss_path'} ) {
-		$self->print_bad_status( { message => q(EMBOSS is not installed - function unavailable.), navbar => 1 } );
+	my ( $self, $context ) = @_;
+	my $records = $self->_get_defined_allele_records($context);
+	if ( !@$records ) {
+		$self->print_bad_status( { message => q(No sequences available for analysis.) } );
 		return;
 	}
-	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
-	my $orf        = $locus_info->{'orf'} // 1;
-	say q(<div class="box" id="resultspanel"><div class="scrollable">);
-	my $cleaned = $self->clean_locus($locus);
-	say qq(<h2>$cleaned</h2>);
-	say qq(<p>ORF used: $orf</p>);
-	my $seqs            = $self->_get_selected_alleles( $locus, $allele_ids );
-	my $seq_count       = scalar @$seqs;
-	my $plural          = $seq_count != 1 ? 's' : '';
-	my $formatted_count = BIGSdb::Utils::commify($seq_count);
-	say qq(<p>$formatted_count allele$plural included in analysis.</p>);
-	my $temp     = BIGSdb::Utils::get_random();
-	my $tempfile = "$self->{'config'}->{secure_tmp_dir}/$temp.txt";
-	my $outfile  = "$self->{'config'}->{secure_tmp_dir}/$temp.cusp";
-	open( my $fh, '>', "$tempfile" ) or $logger->error("could not open temp file $tempfile");
-	my $i = 1;
-
-	foreach (@$seqs) {
-		my $seq = BIGSdb::Utils::chop_seq( $_, $orf );
-		say $fh ">$i\n$seq";
-		$i++;
-	}
-	close $fh;
-	system("$self->{'config'}->{'emboss_path'}/cusp -sequence $tempfile -outfile $outfile 2> /dev/null");
-	unlink $tempfile;
-	my @codons;
-	say q(<h3>GC content</h3>);
-	say q(<p>);
-	open $fh, '<', $outfile || $logger->error("Can't open $outfile for reading");
-
-	while ( my $line = <$fh> ) {
-		chomp $line;
-		push @codons, $line if $line && $line !~ /^\#/x;
-		if ( $line =~ /%/x ) {
-			$line =~ s/\#//x;
-			$line =~ s/\ GC/:\ GC/x;
-			say qq($line<br />);
-		}
-	}
-	close $fh;
-	say q(</p></div></div>);
-	return if !$locus_info->{'coding_sequence'};
-	say q(<div class="box" id="resultstable"><div class="scrollable"><h3>Codons</h3>)
-	  . q[<p>Fraction: Proportion of usage of a given codon among its ]
-	  . q[redundant set (i.e. the set of codons which code for this ]
-	  . q[codon's amino acid).<br />]
-	  . q[Frequency: Usage of given codon per 1000 codons.</p>]
-	  . q[<table class="tablesorter" id="sortTable"><thead><tr><th>Codon</th>]
-	  . q[<th>Amino acid</th><th>Fraction</th><th>Frequency</th><th>Number</th></tr></thead>]
-	  . q[<tbody>];
-	local $" = '</td><td>';
-	my $td = 1;
-	foreach (@codons) {
-		my @values = split /\s+/x, $_;
-		say qq(<tr class="td$td"><td>@values</td></tr>);
-		$td = $td == 1 ? 2 : 1;
-	}
-	say q(</tbody></table>);
-	unlink $outfile;
-	say q(</div></div>);
+	$self->_print_codon_usage( $context->{'locus'}, $records, $context->{'locus_info'}, 'allele_definitions' );
 	return;
 }
 
-sub _get_isolate_codon_metrics {
+sub _get_codon_metrics {
 	my ( $self, $stats, $weighting ) = @_;
-	my $label = $self->_get_isolate_weighting_label($weighting);
+	my $label = $self->_get_weighting_label($weighting);
 	return [
 		[ "$label analysed",                  $stats->{'sequence_count'} ],
 		[ 'Complete codons',                  $stats->{'complete_codon_count'} ],
@@ -4232,16 +4161,16 @@ sub _get_codon_gc_metrics {
 	return \@metrics;
 }
 
-sub _print_isolate_codon_summary {
+sub _print_codon_summary {
 	my ( $self, $locus, $stats, $weighting ) = @_;
 	my $cleaned = $self->clean_locus($locus);
-	my $label   = $self->_get_isolate_weighting_label($weighting);
-	say q(<div class="box" id="isolate_codon_summary">);
+	my $label   = $self->_get_weighting_label($weighting);
+	say q(<div class="box" id="codon_summary">);
 	say q(<h2>Codon usage</h2>);
 	say qq(<h3>$cleaned</h3>);
 	say qq(<p>ORF: $stats->{'orf'}; ) . qq(genetic code: $stats->{'translation_table'}.</p>);
 	say qq(<p class="comment">Weighting: $label.</p>);
-	$self->_print_metrics( $self->_get_isolate_codon_metrics( $stats, $weighting ) );
+	$self->_print_metrics( $self->_get_codon_metrics( $stats, $weighting ) );
 	say q(<h3>Coding sequence GC content</h3>);
 	$self->_print_metrics( $self->_get_codon_gc_metrics($stats) );
 	say q(<p class="comment">GC content is calculated from unambiguous )
@@ -4252,7 +4181,7 @@ sub _print_isolate_codon_summary {
 	return;
 }
 
-sub _get_isolate_codon_chart_data {
+sub _get_codon_chart_data {
 	my ( $self, $stats ) = @_;
 	my @gc_data;
 	foreach my $position ( 1 .. 3 ) {
@@ -4315,16 +4244,16 @@ sub _get_isolate_codon_chart_data {
 	];
 }
 
-sub _print_isolate_codon_charts {
+sub _print_codon_charts {
 	my ( $self, $stats ) = @_;
-	my $charts = $self->_get_isolate_codon_chart_data($stats);
+	my $charts = $self->_get_codon_chart_data($stats);
 	$self->_print_overview_charts($charts);
 	return;
 }
 
-sub _print_isolate_codon_table {
+sub _print_codon_table {
 	my ( $self, $stats ) = @_;
-	say q(<div class="box" id="isolate_codon_table">);
+	say q(<div class="box" id="codon_table">);
 	say q(<h3>Codon usage statistics</h3>);
 	say q(<p class="comment">Fraction is the proportion of synonymous codons. )
 	  . q(Frequency is the number per 1,000 unambiguous codons. )
@@ -4356,7 +4285,7 @@ sub _print_isolate_codon_table {
 	return;
 }
 
-sub _get_isolate_codon_rows {
+sub _get_codon_rows {
 	my ( $self, $stats ) = @_;
 	my @rows = ( [qw(Codon Amino_acid Fraction Frequency RSCU Count)] );
 	foreach my $row ( @{ $stats->{'codons'} } ) {
@@ -4365,7 +4294,7 @@ sub _get_isolate_codon_rows {
 	return \@rows;
 }
 
-sub _get_isolate_codon_summary_rows {
+sub _get_codon_summary_rows {
 	my ( $self, $stats, $weighting ) = @_;
 	my @rows = ( [ 'Statistic', 'Value' ], [ 'Weighting', $weighting ] );
 	foreach my $key (
@@ -4382,20 +4311,20 @@ sub _get_isolate_codon_summary_rows {
 	return \@rows;
 }
 
-sub _print_isolate_codon_downloads {
+sub _print_codon_downloads {
 	my ( $self, $stats, $weighting, $exports ) = @_;
 	my $prefix     = BIGSdb::Utils::get_random();
-	my $label      = $self->_get_isolate_weighting_label($weighting);
+	my $label      = $self->_get_weighting_label($weighting);
 	my $text_files = [
 		{
 			filename => "${prefix}_codon_usage.txt",
 			label    => "Codon usage ($label)",
-			rows     => $self->_get_isolate_codon_rows($stats)
+			rows     => $self->_get_codon_rows($stats)
 		},
 		{
 			filename => "${prefix}_codon_summary.txt",
 			label    => "Codon usage summary ($label)",
-			rows     => $self->_get_isolate_codon_summary_rows( $stats, $weighting )
+			rows     => $self->_get_codon_summary_rows( $stats, $weighting )
 		}
 	];
 	$self->_print_analysis_downloads( [], $text_files, $exports );
@@ -4906,7 +4835,10 @@ sub _get_sorted_isolate_window_records {
 		} else {
 			my $ids = $self->_get_indexed_allele_ids( $index, $record->{'id'} );
 			return if !$ids;
-			my @ids = sort { $numeric ? $a <=> $b : $a cmp $b } @$ids;
+			my @ids =
+			  $numeric
+			  ? sort { $a <=> $b } @$ids
+			  : sort @$ids;
 			$identifier = $ids[0];
 			$row        = { %$record, allele_ids => \@ids };
 		}
@@ -4917,20 +4849,21 @@ sub _get_sorted_isolate_window_records {
 			weight     => $record->{'weight'} // 1
 		  };
 	}
-	@rows = sort {
-		my $frequency_cmp =
-			$order eq 'frequency'
-		  ? $b->{'weight'} <=> $a->{'weight'}
-		  : 0;
-		my $identifier_cmp =
-			$numeric
-		  ? $a->{'identifier'} <=> $b->{'identifier'}
-		  : $a->{'identifier'} cmp $b->{'identifier'};
-		$frequency_cmp
-		  || $identifier_cmp
-		  || $a->{'record'}->{'id'} cmp $b->{'record'}->{'id'};
-	} @rows;
+	@rows = sort { $self->_compare_isolate_window_records( $a, $b, $order, $numeric ) } @rows;
 	return [ map { $_->{'record'} } @rows ];
+}
+
+sub _compare_isolate_window_records {
+	my ( $self, $record_a, $record_b, $order, $numeric ) = @_;
+	if ( $order eq 'frequency' ) {
+		my $cmp = $record_b->{'weight'} <=> $record_a->{'weight'};
+		return $cmp if $cmp;
+	}
+	my $cmp =
+		$numeric
+	  ? $record_a->{'identifier'} <=> $record_b->{'identifier'}
+	  : $record_a->{'identifier'} cmp $record_b->{'identifier'};
+	return $cmp || $record_a->{'record'}->{'id'} cmp $record_b->{'record'}->{'id'};
 }
 
 sub _get_sequence_window {
@@ -5142,6 +5075,62 @@ sub _get_export_group_members {
 	};
 }
 
+sub _is_valid_export_record {
+	my ( $self, $record, $translated ) = @_;
+	return if ref $record ne 'HASH';
+	my $id       = $record->{'id'};
+	my $sequence = $record->{'sequence'};
+	my $weight   = $record->{'weight'} // 1;
+	return if !defined $id       || ref $id;
+	return if !defined $sequence || ref $sequence;
+	return if $sequence              =~ /[\s>]/x;
+	return if ref $weight || $weight !~ /\A[1-9][0-9]*\z/x;
+
+	if ($translated) {
+		return if $id !~ /\Aprotein_[1-9][0-9]*\z/x;
+	} else {
+		return if $id !~ /\Asequence_[1-9][0-9]*\z/x;
+		return if !length $sequence;
+	}
+	return 1;
+}
+
+sub _add_protein_export_record {
+	my ( $self, $plan, $record, $ids ) = @_;
+	my $id       = $record->{'id'};
+	my $sequence = $record->{'sequence'};
+	my $fasta_id = length $sequence ? $id : q();
+	foreach my $sequence_id (@$ids) {
+		$plan->{'sequence_groups'}->{$sequence_id} = {
+			protein_group => $id,
+			fasta_id      => $fasta_id
+		};
+	}
+	if ( length $sequence ) {
+		push @{ $plan->{'fasta'} },
+		  {
+			id       => $id,
+			sequence => $sequence,
+			weight   => $record->{'weight'} // 1
+		  };
+	}
+	return;
+}
+
+sub _add_allele_export_records {
+	my ( $self, $plan, $record, $allele_ids ) = @_;
+	foreach my $allele_id (@$allele_ids) {
+		my $fasta_id = CGI::escape($allele_id);
+		$plan->{'allele_fasta_ids'}->{$allele_id} = $fasta_id;
+		push @{ $plan->{'fasta'} },
+		  {
+			id       => $fasta_id,
+			sequence => $record->{'sequence'}
+		  };
+	}
+	return;
+}
+
 sub _get_isolate_export_plan {
 	my ( $self, $data ) = @_;
 	return if !$data;
@@ -5149,74 +5138,36 @@ sub _get_isolate_export_plan {
 	return if ref $data->{'membership'} ne 'HASH';
 	my $translated = $data->{'operation'} eq 'translate';
 	my $membership = $data->{'membership'};
+	my $plan       = {
+		fasta            => [],
+		sequence_groups  => {},
+		allele_fasta_ids => {},
+		membership       => $membership,
+		translated       => $translated
+	};
 	my %seen_sequences;
 	my %seen_groups;
 	my %seen_alleles;
-	my %sequence_groups;
-	my %allele_fasta_ids;
-	my @fasta;
 
 	foreach my $record ( @{ $data->{'records'} } ) {
-		return if ref $record ne 'HASH';
-		my $id       = $record->{'id'};
-		my $sequence = $record->{'sequence'};
-		my $weight   = $record->{'weight'} // 1;
-		return if !defined $id || ref $id;
-		return if $seen_groups{$id}++;
-		return if !defined $sequence || ref $sequence;
-		return if $sequence              =~ /[\s>]/x;
-		return if ref $weight || $weight !~ /\A[1-9][0-9]*\z/x;
-
-		if ($translated) {
-			return if $id !~ /\Aprotein_[1-9][0-9]*\z/x;
-		} else {
-			return if $id !~ /\Asequence_[1-9][0-9]*\z/x;
-			return if !length $sequence;
-		}
+		return if !$self->_is_valid_export_record( $record, $translated );
+		return if $seen_groups{ $record->{'id'} }++;
 		my $ids = $self->_get_membership_sequence_ids( $record, $data->{'operation'} );
 		return if !$ids;
 		my $members = $self->_get_export_group_members( $ids, $membership, \%seen_sequences );
 		return if !$members;
-		return if $members->{'count'} != $weight;
+		return if $members->{'count'} != ( $record->{'weight'} // 1 );
 		foreach my $allele_id ( @{ $members->{'allele_ids'} } ) {
 			return if $seen_alleles{$allele_id}++;
 		}
 		if ($translated) {
-			my $fasta_id = length $sequence ? $id : q();
-			foreach my $sequence_id (@$ids) {
-				$sequence_groups{$sequence_id} = {
-					protein_group => $id,
-					fasta_id      => $fasta_id
-				};
-			}
-			if ( length $sequence ) {
-				push @fasta,
-				  {
-					id       => $id,
-					sequence => $sequence,
-					weight   => $weight
-				  };
-			}
+			$self->_add_protein_export_record( $plan, $record, $ids );
 		} else {
-			foreach my $allele_id ( @{ $members->{'allele_ids'} } ) {
-				my $fasta_id = CGI::escape($allele_id);
-				$allele_fasta_ids{$allele_id} = $fasta_id;
-				push @fasta,
-				  {
-					id       => $fasta_id,
-					sequence => $sequence
-				  };
-			}
+			$self->_add_allele_export_records( $plan, $record, $members->{'allele_ids'} );
 		}
 	}
 	return if keys %seen_sequences != keys %$membership;
-	return {
-		fasta            => \@fasta,
-		sequence_groups  => \%sequence_groups,
-		allele_fasta_ids => \%allele_fasta_ids,
-		membership       => $membership,
-		translated       => $translated
-	};
+	return $plan;
 }
 
 sub _get_aligned_export_proteins {
