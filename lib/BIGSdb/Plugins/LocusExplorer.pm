@@ -2018,14 +2018,7 @@ sub _get_variation_landscape_data {
 			delete $data->{'resource'};
 		}
 	}
-	if ( defined $options->{'unique_sites'} ) {
-		$data->{'unique_sites'} =
-		  $self->_get_landscape_site_data( $options->{'unique_sites'} );
-		$data->{'summaries'} = {
-			alleles  => get_alignment_summary( $sites,                     { data_type => 'peptide' } ),
-			proteins => get_alignment_summary( $options->{'unique_sites'}, { data_type => 'peptide' } )
-		};
-	}
+
 	return $data;
 }
 

@@ -541,29 +541,41 @@ subtest 'Peptide FASTA downloads' => sub {
 subtest 'Weighted protein landscape data' => sub {
 	my $plugin = make_plugin();
 	$plugin->{'system'}->{'script_name'} = '/cgi-bin/bigsdb.pl';
-	my $records        = [ { sequence => 'MKA', weight => 9 }, { sequence => 'MKV', weight => 1 } ];
-	my $unique_records = [ map { +{ %$_, weight => 1 } } @$records ];
-	my $sites          = get_site_stats( $records,        { data_type => 'peptide' } );
-	my $unique_sites   = get_site_stats( $unique_records, { data_type => 'peptide' } );
-	my $data           = $plugin->_get_variation_landscape_data(
-		'test_locus',
-		$sites,
-		{
-			data_type    => 'peptide',
-			unique_sites => $unique_sites,
-			job_id       => 'BIGSdb_12345',
-			operation    => 'translate'
-		}
-	);
-	is( $data->{'data_type'},                                   'peptide',   'Peptide landscape' );
-	is( $data->{'sites'}->[2]->{'sequence_count'},              10,          'Ten allele definitions represented' );
-	is( $data->{'unique_sites'}->[2]->{'sequence_count'},       2,           'Two distinct proteins represented' );
-	is( $data->{'sites'}->[2]->{'conservation'},                0.9,         'Allele-weighted conservation' );
-	is( $data->{'unique_sites'}->[2]->{'conservation'},         0.5,         'Unique-protein-weighted conservation' );
-	is( $data->{'summaries'}->{'alleles'}->{'sequence_count'},  10,          'Allele-weighted summary' );
-	is( $data->{'summaries'}->{'proteins'}->{'sequence_count'}, 2,           'Unique-protein-weighted summary' );
-	is( $data->{'resource'}->{'operation'},                     'translate', 'Protein inspection operation preserved' );
-	is( $data->{'resource'}->{'job_id'}, 'BIGSdb_12345',                     'Protein inspection resource preserved' );
+	my $records = [ { sequence => 'MKA', weight => 9 }, { sequence => 'MKV', weight => 1 } ];
+	foreach my $weighting (qw(allele_definitions distinct_proteins)) {
+		my $weighted_records =
+		  $weighting eq 'distinct_proteins'
+		  ? [ map { +{ %$_, weight => 1 } } @$records ]
+		  : $records;
+		my $sites = get_site_stats( $weighted_records, { data_type => 'peptide' } );
+		my $data  = $plugin->_get_variation_landscape_data(
+			'test_locus',
+			$sites,
+			{
+				data_type   => 'peptide',
+				job_id      => 'BIGSdb_12345',
+				operation   => 'translate',
+				translation => 1,
+				weighting   => $weighting
+			}
+		);
+		is( $data->{'data_type'}, 'peptide',  'Peptide landscape' );
+		is( $data->{'weighting'}, $weighting, 'Selected analytical weighting retained' );
+		is(
+			$data->{'sites'}->[2]->{'sequence_count'},
+			$weighting eq 'distinct_proteins' ? 2 : 10,
+			"Correct sequence count for $weighting"
+		);
+		is(
+			$data->{'sites'}->[2]->{'conservation'},
+			$weighting eq 'distinct_proteins' ? 0.5 : 0.9,
+			"Correct conservation for $weighting"
+		);
+		ok( !exists $data->{'unique_sites'}, 'No redundant site statistics dataset' );
+		ok( !exists $data->{'summaries'},    'No redundant client-side summaries' );
+		is( $data->{'resource'}->{'operation'}, 'translate',    'Protein inspection operation preserved' );
+		is( $data->{'resource'}->{'job_id'},    'BIGSdb_12345', 'Protein inspection resource preserved' );
+	}
 };
 subtest 'Single dataset landscape compatibility' => sub {
 	my $plugin = make_plugin();
