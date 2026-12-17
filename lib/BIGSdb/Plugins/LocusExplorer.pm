@@ -446,7 +446,7 @@ sub _get_sequence_selection_ids {
 sub _get_allele_info_link {
 	my ( $self, $locus, $allele_id ) = @_;
 	my $label = CGI::escapeHTML($allele_id);
-	return $label if $self->{'system'}->{'dbtype'} ne 'sequences';
+	return $label if ( $self->{'system'}->{'dbtype'} // q() ) ne 'sequences';
 	my $db            = CGI::escape( $self->{'instance'} );
 	my $encoded_locus = CGI::escape($locus);
 	my $encoded_id    = CGI::escape($allele_id);
@@ -2766,76 +2766,178 @@ sub _print_completed_isolate_translation {
 	my $weighting = $self->_get_translation_weighting;
 	my $resources = $self->_get_isolate_translation_resources( $job_id, $weighting );
 	return if !$resources;
-	my $locus = $task->{'params'}->{'locus'};
+	my $locus          = $task->{'params'}->{'locus'};
+	my $acquisition_id = $task->{'params'}->{'acquisition_job_id'};
 	$self->_print_isolate_translation_summary( $locus, $resources );
-	if ( !@{ $resources->{'sites'} } ) {
+	my $has_alignment = scalar @{ $resources->{'sites'} };
+
+	if ($has_alignment) {
+		$self->_print_protein_characteristics( $locus, $resources->{'protein_groups'}, $weighting );
+		$self->_print_protein_variation( $locus, $resources->{'sites'}, $job_id, $weighting );
+	} else {
 		$self->print_bad_status( { message => q(No non-empty protein sequences are available for analysis.) } );
-		my $exports =
-		  $self->_get_isolate_export_files( $task->{'params'}->{'acquisition_job_id'}, $job_id, 'translate', 0 );
-		$self->_print_analysis_downloads( [], [], $exports );
-		return 1;
 	}
-	$self->_print_protein_characteristics( $locus, $resources->{'protein_groups'}, $weighting );
-	$self->_print_protein_variation( $locus, $resources->{'sites'}, $job_id, $weighting );
-	my $exports =
-	  $self->_get_isolate_export_files( $task->{'params'}->{'acquisition_job_id'}, $job_id, 'translate', 1 );
-	$self->_print_isolate_variation_downloads( $resources->{'sites'}, $weighting, $exports, 'peptide' );
+	$self->_print_protein_groups(
+		$resources,
+		$locus,
+		{
+			isolate_dataset    => 1,
+			acquisition_job_id => $acquisition_id
+		}
+	);
+	my $exports = $self->_get_isolate_export_files( $acquisition_id, $job_id, 'translate', $has_alignment );
+	if ($has_alignment) {
+		$self->_print_isolate_variation_downloads( $resources->{'sites'}, $weighting, $exports, 'peptide' );
+	} else {
+		$self->_print_analysis_downloads( [], [], $exports );
+	}
 	return 1;
 }
 
-sub _print_protein_groups {
-	my ( $self, $resources, $locus ) = @_;
+sub _resolve_isolate_protein_group_allele_ids {
+	my ( $self, $group, $index, $numeric ) = @_;
+	my $sequence_ids = $self->_get_membership_sequence_ids( $group, 'translate' );
+	return if !$sequence_ids;
+	my %alleles;
+	foreach my $sequence_id (@$sequence_ids) {
+		my $ids = $self->_get_indexed_allele_ids( $index, $sequence_id );
+		return if !$ids;
+		$alleles{$_} = 1 foreach @$ids;
+	}
+	my @ids =
+	  $numeric
+	  ? sort { $a <=> $b } keys %alleles
+	  : sort keys %alleles;
+	return \@ids;
+}
+
+sub _get_isolate_protein_group_rows {
+	my ( $self, $resources, $locus, $acquisition_id ) = @_;
+	my $index = $self->_get_isolate_sequence_allele_index( { acquisition_job_id => $acquisition_id } );
+	return if !$index;
+	my $locus_info = $self->{'datastore'}->get_locus_info($locus);
+	return if !$locus_info;
+	my $numeric       = ( $locus_info->{'allele_id_format'} // q() ) eq 'integer';
+	my $groups        = $resources->{'protein_groups'};
+	my $display_count = @$groups;
+	$display_count = MAX_DISPLAY_PROTEIN_GROUPS
+	  if $display_count > MAX_DISPLAY_PROTEIN_GROUPS;
+	my @rows;
+
+	foreach my $i ( 0 .. $display_count - 1 ) {
+		my $group = $groups->[$i];
+		my $ids   = $self->_resolve_isolate_protein_group_allele_ids( $group, $index, $numeric );
+		return if !$ids;
+		push @rows, { %$group, allele_ids => $ids };
+	}
+	return \@rows;
+}
+
+sub _get_protein_groups_table_data {
+	my ( $self, $resources, $locus, $options ) = @_;
+	$options //= {};
 	my $groups = $resources->{'protein_groups'};
-	my $total  = $resources->{'summary'}->{'allele_count'};
 	return if !@$groups;
-	my $group_count = @$groups;
+	my $isolates = $options->{'isolate_dataset'};
+	my $total =
+		$isolates
+	  ? $resources->{'summary'}->{'sequence_occurrence_count'}
+	  : $resources->{'summary'}->{'allele_count'};
+	return if !$total;
+	my $rows;
+
+	if ($isolates) {
+		$rows = $self->_get_isolate_protein_group_rows( $resources, $locus, $options->{'acquisition_job_id'} );
+		return if !$rows;
+	} else {
+		my $display_count = @$groups;
+		$display_count = MAX_DISPLAY_PROTEIN_GROUPS
+		  if $display_count > MAX_DISPLAY_PROTEIN_GROUPS;
+		$rows = [ @$groups[ 0 .. $display_count - 1 ] ];
+	}
+	return {
+		rows          => $rows,
+		total         => $total,
+		group_count   => scalar @$groups,
+		display_count => scalar @$rows,
+		isolates      => $isolates
+	};
+}
+
+sub _get_protein_group_link {
+	my ( $self, $group ) = @_;
+	my $group_id = CGI::escapeHTML( $group->{'id'} );
+	return $group_id if !length $group->{'sequence'};
+	return
+		q(<button type="button" class="le_record_link le_load_protein" )
+	  . qq(data-group-id="$group_id" title="View protein in Sequence Explorer">)
+	  . qq($group_id</button>);
+}
+
+sub _get_protein_group_allele_preview {
+	my ( $self, $group, $locus ) = @_;
+	my @allele_ids = @{ $group->{'allele_ids'} };
+	my $truncated  = @allele_ids > 10;
+	splice @allele_ids, 10 if $truncated;
+	my $alleles = join ', ', map { $self->_get_allele_info_link( $locus, $_ ) } @allele_ids;
+	$alleles .= ', ...' if $truncated;
+	return $alleles;
+}
+
+sub _print_protein_group_row {
+	my ( $self, $group, $locus, $table ) = @_;
+	my $weight           = $group->{'weight'};
+	my $length           = length $group->{'sequence'};
+	my $percentage       = BIGSdb::Utils::decimal_place( 100 * $weight / $table->{'total'}, 2 );
+	my $group_label      = $self->_get_protein_group_link($group);
+	my $alleles          = $self->_get_protein_group_allele_preview( $group, $locus );
+	my $formatted_weight = BIGSdb::Utils::commify($weight);
+	my $formatted_length = BIGSdb::Utils::commify($length);
+	say qq(<tr><td>$group_label</td>) . qq(<td>$formatted_weight</td><td>$percentage</td>);
+
+	if ( $table->{'isolates'} ) {
+		my $allele_count    = scalar @{ $group->{'allele_ids'} };
+		my $formatted_count = BIGSdb::Utils::commify($allele_count);
+		say qq(<td>$formatted_count</td>);
+	}
+	say qq(<td>$formatted_length</td><td>$alleles</td></tr>);
+	return;
+}
+
+sub _print_protein_groups {
+	my ( $self, $resources, $locus, $options ) = @_;
+	my $table = $self->_get_protein_groups_table_data( $resources, $locus, $options );
+	return if !$table;
 	say q(<div class="box" id="protein_groups">);
 	say q(<details class="le_details">);
 	say q(<summary>);
 	say q(<span class="fas fa-list" aria-hidden="true"></span>);
-	my $formatted_group_count = BIGSdb::Utils::commify($group_count);
+	my $formatted_group_count = BIGSdb::Utils::commify( $table->{'group_count'} );
 	say qq(<span>Protein groups ($formatted_group_count)</span>);
 	say q(</summary>);
 	say q(<div class="le_details_content">);
 	say q(<p>Identical translated sequences are grouped together. )
 	  . q(Group identifiers are specific to this analysis.</p>);
-	my $display_count = @$groups;
-	$display_count = MAX_DISPLAY_PROTEIN_GROUPS
-	  if $display_count > MAX_DISPLAY_PROTEIN_GROUPS;
 
-	if ( $display_count < @$groups ) {
-		my $formatted_display_count = BIGSdb::Utils::commify($display_count);
+	if ( $table->{'isolates'} ) {
+		say q(<p class="comment">Percentages represent allele designation )
+		  . q(occurrences, independently of the selected analytical weighting.</p>);
+	}
+	if ( $table->{'display_count'} < $table->{'group_count'} ) {
+		my $formatted_display_count = BIGSdb::Utils::commify( $table->{'display_count'} );
 		say qq(<p>Showing the $formatted_display_count most highly represented groups. )
 		  . q(Download the complete group membership below.</p>);
 	}
+	my $count_label = $table->{'isolates'} ? 'Allele occurrences' : 'Alleles';
 	say q(<div class="scrollable">);
 	say q(<table class="resultstable tablesorter">);
-	say q(<thead><tr><th>Protein group</th><th>Alleles</th>)
-	  . q(<th>Percentage</th><th>Length (aa)</th><th>Allele IDs</th></tr></thead><tbody>);
-	foreach my $i ( 0 .. $display_count - 1 ) {
-		my $group      = $groups->[$i];
-		my $length     = length $group->{'sequence'};
-		my $weight     = $group->{'weight'};
-		my $percentage = BIGSdb::Utils::decimal_place( 100 * $weight / $total, 2 );
-		my @allele_ids = @{ $group->{'allele_ids'} };
-		my $truncated  = @allele_ids > 10;
-		splice @allele_ids, 10 if $truncated;
-		my $alleles = join ', ', map { $self->_get_allele_info_link( $locus, $_ ) } @allele_ids;
-		$alleles .= ', ...' if $truncated;
-		my $group_id    = CGI::escapeHTML( $group->{'id'} );
-		my $group_label = $group_id;
+	say qq(<thead><tr><th>Protein group</th><th>$count_label</th>);
+	say q(<th>Percentage</th>);
+	say q(<th>Distinct alleles</th>) if $table->{'isolates'};
+	say q(<th>Length (aa)</th><th>Allele IDs</th></tr></thead><tbody>);
 
-		if ($length) {
-			$group_label =
-				q(<button type="button" class="le_record_link le_load_protein" )
-			  . qq(data-group-id="$group_id" title="View protein in Sequence Explorer">)
-			  . qq($group_id</button>);
-		}
-		my $formatted_weight = BIGSdb::Utils::commify($weight);
-		my $formatted_length = BIGSdb::Utils::commify($length);
-		say qq(<tr><td>$group_label</td>)
-		  . qq(<td>$formatted_weight</td><td>$percentage</td><td>$formatted_length</td>)
-		  . qq(<td>$alleles</td></tr>);
+	foreach my $group ( @{ $table->{'rows'} } ) {
+		$self->_print_protein_group_row( $group, $locus, $table );
 	}
 	say q(</tbody></table></div></div></details></div>);
 	return;
@@ -5414,7 +5516,7 @@ sub _get_isolate_membership_response {
 	my $ids =
 		$type eq 'isolates'
 	  ? $members->{'isolate_ids'}
-	  : $members->{'allele_ids'};
+	  : $self->_sort_matching_allele_ids( $resource->{'locus'}, $members->{'allele_ids'} );
 	my $result = {
 		status           => 'ok',
 		dataset_type     => 'isolate_sequences',

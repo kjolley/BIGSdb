@@ -5060,4 +5060,204 @@ subtest 'Sequence definition translation detailed frequency downloads' => sub {
 		cmp_ok( $row{'%A'}, '==', $weighting eq 'allele_definitions' ? 90 : 50, 'Correct weighted residue percentage' );
 	}
 };
+
+sub make_isolate_protein_groups_table_resources {
+	my ($plugin) = @_;
+	my $resource = make_isolate_translation_inspection_resource();
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'sequence_allele_ids'} = {
+		sequence_1 => [ '10', '2' ],
+		sequence_2 => ['3'],
+		sequence_3 => ['4']
+	};
+	return {
+		protein_groups => $resource->{'records'},
+		summary        => {
+			sequence_occurrence_count => 6
+		}
+	};
+}
+subtest 'Isolate protein groups resolve compact allele provenance' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $resources = make_isolate_protein_groups_table_resources($plugin);
+	my $rows;
+	{
+		no warnings qw(redefine once);
+		local *BIGSdb::Plugins::LocusExplorer::_get_isolate_alignment_membership = sub {
+			die 'Unexpected membership decoding';
+		};
+		$rows = $plugin->_get_isolate_protein_group_rows( $resources, 'test_locus', 'BIGSdb_12345' );
+	}
+	ok( $rows, 'Protein group rows constructed' );
+	is_deeply( $rows->[0]->{'allele_ids'}, [ '2', '3', '10' ], 'Actual allele identifiers sorted numerically' );
+	is_deeply( $rows->[1]->{'allele_ids'}, ['4'],              'Second protein allele membership resolved' );
+	is( $rows->[0]->{'weight'}, 5, 'Original occurrence weight retained' );
+	is_deeply(
+		$resources->{'protein_groups'}->[0]->{'allele_ids'},
+		[qw(sequence_1 sequence_2)],
+		'Original protein group resource unchanged'
+	);
+};
+subtest 'Protein group allele identifiers deduplicated and sorted lexically' => sub {
+	my $plugin = make_versioned_isolate_plugin();
+	my $group  = {
+		id         => 'protein_1',
+		sequence   => 'MKA',
+		allele_ids => [qw(sequence_1 sequence_2)]
+	};
+	my $index = {
+		sequence_1 => [ 'A2', 'A10' ],
+		sequence_2 => [ 'A2', 'B1' ]
+	};
+	my $ids = $plugin->_resolve_isolate_protein_group_allele_ids( $group, $index, 0 );
+	is_deeply( $ids, [qw(A10 A2 B1)], 'Distinct alphanumeric identifiers sorted lexically' );
+};
+subtest 'Isolate protein groups table rendered with occurrence counts' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $resources = make_isolate_protein_groups_table_resources($plugin);
+	my $html      = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_protein_groups(
+			$resources,
+			'test_locus',
+			{
+				isolate_dataset    => 1,
+				acquisition_job_id => 'BIGSdb_12345'
+			}
+		);
+	}
+	like( $html, qr/Protein\ groups\ \(2\)/x,        'Collapsible protein groups table rendered' );
+	like( $html, qr/<th>Allele\ occurrences<\/th>/x, 'Occurrence count column' );
+	like( $html, qr/<th>Distinct\ alleles<\/th>/x,   'Distinct allele count column' );
+	like( $html, qr/data-group-id="protein_1"/x,     'Protein group links to Sequence Explorer' );
+	like(
+		$html,
+		qr/<td>5<\/td><td>83\.33<\/td>\s*<td>3<\/td>/x,
+		'Correct occurrence count, percentage and distinct allele count'
+	);
+	like( $html, qr/<td>2,\ 3,\ 10<\/td>/x, 'Actual allele identifiers displayed' );
+	unlike( $html, qr/sequence_[0-9]+/x, 'Internal nucleotide group identifiers not displayed' );
+	unlike( $html, qr/class="td[12]"/x,  'No manual row striping' );
+};
+subtest 'Isolate protein groups table independent of analytical weighting' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $resources = make_isolate_protein_groups_table_resources($plugin);
+	my $expected;
+	foreach my $weighting (qw(occurrences distinct_sequences distinct_proteins)) {
+		$plugin->{'cgi'}->param( weighting => $weighting );
+		my $html = q();
+		{
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_print_protein_groups(
+				$resources,
+				'test_locus',
+				{
+					isolate_dataset    => 1,
+					acquisition_job_id => 'BIGSdb_12345'
+				}
+			);
+		}
+		$expected //= $html;
+		is( $html, $expected, "Protein group representation unchanged for $weighting" );
+	}
+};
+subtest 'Isolate protein groups support legacy acquisition resources' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $resources = make_isolate_protein_groups_table_resources($plugin);
+	my $data      = $plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'};
+	delete $data->{'sequence_allele_ids'};
+	$data->{'membership'} = make_isolate_inspection_membership();
+	my $rows = $plugin->_get_isolate_protein_group_rows( $resources, 'test_locus', 'BIGSdb_12345' );
+	ok( $rows, 'Legacy membership resolved' );
+	is_deeply(
+		$rows->[0]->{'allele_ids'},
+		[ '1', '2', '3' ],
+		'Actual allele identifiers recovered from legacy membership'
+	);
+};
+subtest 'Incomplete protein group allele provenance rejected' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $resources = make_isolate_protein_groups_table_resources($plugin);
+	my $index =
+	  $plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'sequence_allele_ids'};
+	delete $index->{'sequence_2'};
+	ok( !$plugin->_get_isolate_protein_group_rows( $resources, 'test_locus', 'BIGSdb_12345' ),
+		'Incomplete allele provenance rejected' );
+};
+subtest 'Empty protein groups are not linked to Sequence Explorer' => sub {
+	my $plugin    = make_versioned_isolate_plugin();
+	my $resources = make_isolate_protein_groups_table_resources($plugin);
+	$resources->{'protein_groups'}->[1]->{'sequence'} = q();
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_protein_groups(
+			$resources,
+			'test_locus',
+			{
+				isolate_dataset    => 1,
+				acquisition_job_id => 'BIGSdb_12345'
+			}
+		);
+	}
+	like( $html, qr/<td>protein_2<\/td>/x, 'Empty protein group displayed' );
+	unlike( $html, qr/data-group-id="protein_2"/x, 'No alignment link for empty protein' );
+	like( $html, qr/data-group-id="protein_1"/x, 'Non-empty protein remains linked' );
+};
+subtest 'Sequence definition protein groups retain existing columns' => sub {
+	my $plugin    = make_plugin();
+	my $resources = {
+		protein_groups => [
+			{
+				id         => 'protein_1',
+				sequence   => 'MKA',
+				weight     => 2,
+				allele_ids => [ '1', '2' ]
+			}
+		],
+		summary => {
+			allele_count => 2
+		}
+	};
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_protein_groups( $resources, 'test_locus' );
+	}
+	like( $html, qr/<th>Alleles<\/th>/x, 'Original allele count column' );
+	unlike( $html, qr/<th>Allele\ occurrences<\/th>/x, 'No isolate occurrence column' );
+	unlike( $html, qr/<th>Distinct\ alleles<\/th>/x,   'No redundant distinct allele column' );
+	like( $html, qr/data-group-id="protein_1"/x, 'Sequence Explorer link retained' );
+};
+subtest 'Isolate protein membership respects allele identifier format' => sub {
+	my $plugin     = make_versioned_isolate_plugin();
+	my $resource   = make_isolate_translation_inspection_resource();
+	my $membership = make_isolate_inspection_membership();
+	foreach my $member ( @{ $membership->{'sequence_1'} } ) {
+		$member->{'allele_id'} = '10'
+		  if $member->{'allele_id'} eq '1';
+	}
+	$plugin->{'jobManager'}->{'data'}->{'BIGSdb_12345'}->{'membership'} =
+	  $membership;
+	my $q = $plugin->{'cgi'};
+	$q->param( group_id        => 'protein_1' );
+	$q->param( membership_type => 'alleles' );
+	$q->param( limit           => 2 );
+	$q->param( offset          => 0 );
+	$plugin->{'datastore'}->{'allele_id_format'} = 'integer';
+	my $result = $plugin->_get_isolate_group_membership($resource);
+	is_deeply( $result->{'ids'}, [ '2', '3', '10' ], 'Integer allele identifiers sorted numerically' );
+	my $page = $plugin->_get_isolate_group_members($resource);
+	is_deeply( $page->{'ids'}, [ '2', '3' ], 'Numerical sorting applied before pagination' );
+	$q->param( offset => 2 );
+	$page = $plugin->_get_isolate_group_members($resource);
+	is_deeply( $page->{'ids'}, ['10'], 'Correct final page' );
+	$plugin->{'datastore'}->{'allele_id_format'} = 'text';
+	$result = $plugin->_get_isolate_group_membership($resource);
+	is_deeply( $result->{'ids'}, [ '10', '2', '3' ], 'Non-integer allele identifiers sorted lexically' );
+};
 done_testing;
