@@ -2434,7 +2434,8 @@ subtest 'Sequence definition landscape retains inspection resource' => sub {
 	);
 	is( $data->{'resource'}->{'job_id'}, 'BIGSdb_12345', 'Existing inspection resource retained' );
 	ok( !exists $data->{'inspection_enabled'}, 'No new inspection restriction for sequence definitions' );
-	ok( !exists $data->{'weighting'},          'Existing sequence definition weighting contract unchanged' );
+	is( $data->{'weighting'}, 'allele_definitions',
+		'Sequence definition landscape defaults to allele definition weighting' );
 };
 subtest 'Completed isolate alignment renders interactive Variation' => sub {
 	my ( $plugin, $alignment_id ) = make_acquired_alignment_plugin();
@@ -4903,5 +4904,160 @@ subtest 'Sequence definition codon usage handles unavailable sequences' => sub {
 	}
 	like( $html, qr/No\ sequences\ available\ for\ analysis/x, 'Unavailable sequences reported' );
 	unlike( $html, qr/id="codon_table"/x, 'No empty codon table' );
+};
+subtest 'Sequence definition translation weighting' => sub {
+	my $plugin = make_plugin();
+	is( $plugin->_get_translation_weighting, 'allele_definitions', 'Allele definitions weighted by default' );
+	$plugin->{'cgi'}->param( weighting => 'distinct_proteins' );
+	is( $plugin->_get_translation_weighting, 'distinct_proteins', 'Distinct protein weighting supported' );
+	foreach my $weighting (qw(occurrences distinct_sequences invalid)) {
+		$plugin->{'cgi'}->param( weighting => $weighting );
+		is( $plugin->_get_translation_weighting,
+			'allele_definitions', "Unsupported weighting $weighting falls back to allele definitions" );
+	}
+};
+subtest 'Protein characteristics support allele definition weighting' => sub {
+	my $plugin = make_plugin();
+	my $groups = [
+		{
+			id         => 'protein_1',
+			sequence   => 'AAAA',
+			weight     => 9,
+			allele_ids => [ 1 .. 9 ]
+		},
+		{
+			id         => 'protein_2',
+			sequence   => 'VV',
+			weight     => 1,
+			allele_ids => ['10']
+		}
+	];
+	foreach my $weighting (qw(allele_definitions distinct_proteins)) {
+		my $records = $plugin->_get_weighted_protein_records( $groups, $weighting );
+		is_deeply(
+			[ map { $_->{'weight'} } @$records ],
+			$weighting eq 'allele_definitions'
+			? [ 9, 1 ]
+			: [ 1, 1 ],
+			"Correct protein weights for $weighting"
+		);
+		my $html = q();
+		{
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_print_protein_characteristics( 'test_locus', $groups, $weighting );
+		}
+		like( $html, qr/id="protein_characteristics"/x, 'Protein characteristics dashboard rendered' );
+		like( $html, qr/locus_length_chart/x,           'Protein length distribution rendered' );
+		like( $html, qr/locus_composition_chart/x,      'Residue composition rendered' );
+		like( $html, qr/le_codon_colouring/x,           'Amino acid property colouring available' );
+		unlike( $html, qr/locus_registration_chart/x, 'No inappropriate protein registration chart' );
+	}
+	is( $groups->[0]->{'weight'}, 9, 'Original protein group weights unchanged' );
+};
+subtest 'Translation selects the requested weighted site statistics' => sub {
+	my $plugin = make_plugin();
+	my $records =
+	  [ { id => 'protein_1', sequence => 'MA', weight => 9 }, { id => 'protein_2', sequence => 'MV', weight => 1 } ];
+	my $resources = {
+		site_stats        => get_site_stats( $records,                                    { data_type => 'peptide' } ),
+		unique_site_stats => get_site_stats( [ map { +{ %$_, weight => 1 } } @$records ], { data_type => 'peptide' } )
+	};
+	my $sites = $plugin->_get_weighted_translation_sites( $resources, 'allele_definitions' );
+	is_deeply( $sites->[1]->{'counts'}, { A => 9, V => 1 }, 'Allele-weighted residue counts selected' );
+	$sites = $plugin->_get_weighted_translation_sites( $resources, 'distinct_proteins' );
+	is_deeply( $sites->[1]->{'counts'}, { A => 1, V => 1 }, 'Distinct protein residue counts selected' );
+};
+subtest 'Sequence definition protein landscape uses server-selected weighting' => sub {
+	my $plugin = make_plugin();
+	my $sites  = get_site_stats( [ { id => 'protein_1', sequence => 'MA' }, { id => 'protein_2', sequence => 'MV' } ],
+		{ data_type => 'peptide' } );
+	my $html = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_protein_variation( 'test_locus', $sites, 'BIGSdb_12345', 'distinct_proteins' );
+	}
+	like( $html, qr/Protein\ variation\ landscape/x,                 'Protein variation landscape rendered' );
+	like( $html, qr/Distinct\ proteins/x,                            'Correct analytical unit displayed' );
+	like( $html, qr/Each\ distinct\ protein\ contributes\ equally/x, 'Correct weighting description' );
+	unlike( $html, qr/class="variation_weighting"/x, 'Redundant local weighting dropdown not rendered' );
+	like( $html, qr/variation_sequence_explorer/x, 'Sequence Explorer retained' );
+	my ($json) = $html =~ m{<script\ type="application/json"\ class="variation_data">(.*?)</script>}sx;
+	ok( defined $json, 'Landscape JSON rendered' );
+
+	if ( defined $json ) {
+		my $data = decode_json($json);
+		is( $data->{'weighting'}, 'distinct_proteins', 'Selected weighting transmitted' );
+		is( $data->{'operation'}, 'translate',         'Translation operation transmitted' );
+		ok( !exists $data->{'unique_sites'}, 'No redundant second site statistics dataset' );
+		is( $data->{'resource'}->{'job_id'}, 'BIGSdb_12345', 'Existing translation job retained' );
+	}
+};
+subtest 'Isolate protein variation summary uses correct weighting labels' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $sites   = get_site_stats( [ { sequence => 'MA', weight => 2 } ], { data_type => 'peptide' } );
+	my $summary = BIGSdb::SequenceAnalysis::get_alignment_summary( $sites, { data_type => 'peptide' } );
+	my %labels  = (
+		occurrences        => 'Allele occurrences',
+		distinct_sequences => 'Distinct nucleotide sequences',
+		distinct_proteins  => 'Distinct proteins'
+	);
+	foreach my $weighting ( sort keys %labels ) {
+		my $html = q();
+		{
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_print_variation_summary(
+				'test_locus',
+				$summary,
+				{
+					isolate_dataset => 1,
+					translation     => 1,
+					weighting       => $weighting
+				}
+			);
+		}
+		like( $html, qr/\Q$labels{$weighting}\E/x, "Correct summary label for $weighting" );
+	}
+};
+subtest 'Sequence definition translation detailed frequency downloads' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'config'}->{'tmp_dir'} = tempdir( CLEANUP => 1 );
+	foreach my $weighting (qw(allele_definitions distinct_proteins)) {
+		my $sites = get_site_stats(
+			[
+				{
+					sequence => 'MA',
+					weight   => $weighting eq 'allele_definitions' ? 9 : 1
+				},
+				{ sequence => 'MV', weight => 1 }
+			],
+			{ data_type => 'peptide' }
+		);
+		my $html = q();
+		my $file;
+		{
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$file = $plugin->_print_detailed_residue_frequencies( $sites, 'peptide',
+				$plugin->_get_weighting_label($weighting) );
+		}
+		like( $html, qr/Detailed\ residue\ frequency\ table/x, 'Detailed protein frequency table rendered' );
+		ok( $file, 'Frequency download descriptor returned' );
+		next if !$file;
+		my $path = "$plugin->{'config'}->{'tmp_dir'}/$file->{'filename'}";
+		open( my $fh, '<', $path ) or die $!;
+		my @lines = <$fh>;
+		close $fh;
+		chomp @lines;
+		is( scalar @lines, 2, 'Only polymorphic position exported' );
+		my @columns = split /\t/x, $lines[0], -1;
+		my @values  = split /\t/x, $lines[1], -1;
+		my %row;
+		@row{@columns} = @values;
+		is( $row{'Position'}, 2, 'Correct alignment position' );
+		cmp_ok( $row{'%A'}, '==', $weighting eq 'allele_definitions' ? 90 : 50, 'Correct weighted residue percentage' );
+	}
 };
 done_testing;

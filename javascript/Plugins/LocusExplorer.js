@@ -485,35 +485,31 @@ var BIGSdbLocusExplorer = (function() {
     };
 
     Landscape.prototype.getWeightingLabel = function() {
-        if (this.data.dbtype === 'isolates') {
-            if (this.data.weighting === 'distinct_proteins') {
-                return 'Distinct proteins';
-            }
+        const labels = {
+            allele_definitions: 'Allele definitions',
+            occurrences: 'Allele occurrences',
+            distinct_sequences: this.data.operation === 'translate'
+                ? 'Distinct nucleotide sequences'
+                : 'Distinct sequences',
+            distinct_proteins: 'Distinct proteins'
+        };
 
-            if (this.data.weighting === 'distinct_sequences') {
-                return this.data.operation === 'translate'
-                    ? 'Distinct nucleotide sequences'
-                    : 'Distinct sequences';
-            }
-
-            return 'Allele occurrences';
-        }
-
-        return this.weighting === 'proteins'
-            ? 'Distinct proteins'
-            : 'Allele definitions';
+        return labels[this.getWeightingIdentifier()];
     };
 
     Landscape.prototype.getWeightingIdentifier = function() {
-        if (this.data.dbtype === 'isolates') {
-            if (this.data.weighting === 'distinct_proteins') {
-                return 'distinct_proteins';
-            }
+        const weighting = this.data.weighting;
 
-            if (this.data.weighting === 'distinct_sequences') {
-                return 'distinct_sequences';
-            }
+        if ([
+            'allele_definitions',
+            'occurrences',
+            'distinct_sequences',
+            'distinct_proteins'
+        ].includes(weighting)) {
+            return weighting;
+        }
 
+        if (this.isIsolateDataset()) {
             return 'occurrences';
         }
 

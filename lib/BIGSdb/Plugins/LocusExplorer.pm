@@ -1083,7 +1083,7 @@ sub _print_overview_summary {
 	return;
 }
 
-sub _print_isolate_protein_characteristics {
+sub _print_protein_characteristics {
 	my ( $self, $locus, $groups, $weighting ) = @_;
 	my $records = $self->_get_weighted_protein_records( $groups, $weighting );
 	return if !@$records;
@@ -1091,7 +1091,7 @@ sub _print_isolate_protein_characteristics {
 	my $label  = $self->_get_weighting_label( $weighting, { translation => 1 } );
 	my $mean   = BIGSdb::Utils::decimal_place( $stats->{'mean_length'}, 2 );
 	my $median = $stats->{'median_length'};
-	say q(<div class="box" id="isolate_protein_characteristics">);
+	say q(<div class="box" id="protein_characteristics">);
 	say q(<h3>Protein characteristics</h3>);
 	say qq(<p class="comment">Weighting: $label.</p>);
 	$self->_print_metrics(
@@ -1936,16 +1936,11 @@ sub _print_variation_results {
 sub _print_variation_summary {
 	my ( $self, $locus, $summary, $options ) = @_;
 	$options //= {};
-	my $cleaned     = $self->clean_locus($locus);
-	my $length      = $summary->{'alignment_length'};
-	my $count_label = 'Allele definitions';
-	if ( $options->{'isolate_dataset'} ) {
-		$count_label =
-		  $options->{'weighting'} eq 'distinct_sequences'
-		  ? 'Distinct sequences'
-		  : 'Allele occurrences';
-	}
-	my @items = (
+	my $cleaned   = $self->clean_locus($locus);
+	my $length    = $summary->{'alignment_length'};
+	my $weighting = $options->{'weighting'} // ( $options->{'isolate_dataset'} ? 'occurrences' : 'allele_definitions' );
+	my $count_label = $self->_get_weighting_label( $weighting, { translation => $options->{'translation'} } );
+	my @items       = (
 		[ $count_label,                   $summary->{'sequence_count'} ],
 		[ 'Alignment positions',          $length ],
 		[ 'Substitution-polymorphic',     $summary->{'substitution_polymorphic'} ],
@@ -1961,23 +1956,32 @@ sub _print_variation_summary {
 	say q(<div class="box">);
 	say qq(<h3>$cleaned</h3>);
 	$self->_print_metrics( \@items );
+
 	if ( $options->{'isolate_dataset'} ) {
-		my $description =
-		  $options->{'weighting'} eq 'distinct_proteins'
-		  ? 'Each distinct protein contributes equally.'
-		  : $options->{'weighting'} eq 'distinct_sequences' ? (
-			$options->{'translation'}
-			? 'Each distinct nucleotide sequence contributes equally.'
-			: 'Each distinct sequence contributes equally.'
-		  )
-		  : 'Residue frequencies are weighted by allele designation occurrences.';
+		my $description = $self->_get_weighting_description( $weighting, $options );
 		say qq(<p class="comment">$description );
+		say q(Position categories may overlap. )
+		  . q(Mean statistics exclude positions where the metric is undefined.</p>);
 	} else {
 		say q(<p class="comment">Statistics describe the selected allele definitions, not isolate frequencies. );
 	}
 	say q(Position categories may overlap. ) . q(Mean statistics exclude positions where the metric is undefined.</p>);
 	say q(</div>);
 	return;
+}
+
+sub _get_weighting_description {
+	my ( $self, $weighting, $options ) = @_;
+	$options //= {};
+	my %descriptions = (
+		allele_definitions => 'Each selected allele definition contributes equally.',
+		occurrences        => 'Residue frequencies are weighted by allele designation occurrences.',
+		distinct_sequences => $options->{'translation'}
+		? 'Each distinct nucleotide sequence contributes equally.'
+		: 'Each distinct sequence contributes equally.',
+		distinct_proteins => 'Each distinct protein contributes equally.'
+	);
+	return $descriptions{$weighting} // $descriptions{'allele_definitions'};
 }
 
 sub _get_variation_landscape_data {
@@ -2002,9 +2006,10 @@ sub _get_variation_landscape_data {
 		resource  => $resource,
 		script    => $self->{'system'}->{'script_name'}
 	};
+	$data->{'weighting'} = $options->{'weighting'}
+	  // ( $options->{'isolate_dataset'} ? 'occurrences' : 'allele_definitions' );
+	$data->{'operation'} = $options->{'operation'} // 'align';
 	if ( $options->{'isolate_dataset'} ) {
-		$data->{'weighting'} = $options->{'weighting'} // 'occurrences';
-		$data->{'operation'} = $options->{'translation'} ? 'translate' : 'align';
 		my $inspectable = defined $options->{'job_id'};
 		$data->{'inspection_enabled'} = $inspectable ? JSON::true : JSON::false;
 		if ($inspectable) {
@@ -2108,20 +2113,13 @@ sub _print_variation_landscape {
 	my $data   = $self->_get_variation_landscape_data( $locus, $sites, $options );
 	my $json   = $self->_get_variation_json($data);
 	say q(<div class="box locus_variation_landscape">);
-	if ( defined $options->{'unique_sites'} ) {
+	if ( $options->{'translation'} ) {
 		say q(<h3>Protein variation landscape</h3>);
-		$self->_print_protein_weighting_controls;
 	} else {
 		say q(<h3>Variation landscape</h3>);
 	}
-	my %descriptions = (
-		occurrences        => 'Residue frequencies are weighted by allele designation occurrences.',
-		distinct_sequences => $options->{'translation'}
-		? 'Each distinct nucleotide sequence contributes equally.'
-		: 'Each distinct sequence contributes equally.',
-		distinct_proteins => 'Each distinct protein contributes equally.'
-	);
-	my $description = $descriptions{ $options->{'weighting'} // 'occurrences' } // $descriptions{'occurrences'};
+	my $weighting = $options->{'weighting'} // ( $options->{'isolate_dataset'} ? 'occurrences' : 'allele_definitions' );
+	my $description = $self->_get_weighting_description( $weighting, $options );
 	say qq(<p class="comment">$description</p>);
 	say q(<div class="locus_variation_controls">);
 	say q(<label>Metric <select class="variation_metric">);
@@ -2626,7 +2624,7 @@ sub _get_translation_quality_metrics {
 }
 
 sub _print_translation_downloads {
-	my ( $self, $resources ) = @_;
+	my ( $self, $resources, $additional_files ) = @_;
 	my $prefix      = BIGSdb::Utils::get_random();
 	my $groups      = $resources->{'protein_groups'};
 	my @fasta_files = (
@@ -2664,7 +2662,7 @@ sub _print_translation_downloads {
 		}
 	);
 	$self->_add_protein_variation_files( $prefix, $resources, \@fasta_files, \@text_files );
-	$self->_print_analysis_downloads( \@fasta_files, \@text_files );
+	$self->_print_analysis_downloads( \@fasta_files, \@text_files, $additional_files );
 	return;
 }
 
@@ -2730,21 +2728,42 @@ sub _print_analysis_downloads {
 	return;
 }
 
+sub _get_weighted_translation_sites {
+	my ( $self, $resources, $weighting ) = @_;
+	my $key =
+	  $weighting eq 'distinct_proteins'
+	  ? 'unique_site_stats'
+	  : 'site_stats';
+	return $resources->{$key};
+}
+
 sub _print_completed_translation {
 	my ( $self, $job_id, $task ) = @_;
 	my $resources = $self->_get_translation_resources($job_id);
 	return if !$resources;
-	my $locus = $task->{'params'}->{'locus'};
+	my $locus     = $task->{'params'}->{'locus'};
+	my $weighting = $self->_get_translation_weighting;
+	my $sites     = $self->_get_weighted_translation_sites( $resources, $weighting );
 	$self->_print_translation_summary( $locus, $resources );
-	$self->_print_protein_variation( $locus, $resources, $job_id );
+	my @files;
+
+	if (@$sites) {
+		$self->_print_protein_characteristics( $locus, $resources->{'protein_groups'}, $weighting );
+		$self->_print_protein_variation( $locus, $sites, $job_id, $weighting );
+	} else {
+		$self->print_bad_status( { message => q(No non-empty protein sequences are available for analysis.) } );
+	}
 	$self->_print_protein_groups( $resources, $locus );
-	$self->_print_translation_downloads($resources);
+	my $frequency_file =
+	  $self->_print_detailed_residue_frequencies( $sites, 'peptide', $self->_get_weighting_label($weighting) );
+	push @files, $frequency_file if $frequency_file;
+	$self->_print_translation_downloads( $resources, \@files );
 	return 1;
 }
 
 sub _print_completed_isolate_translation {
 	my ( $self, $job_id, $task ) = @_;
-	my $weighting = $self->_get_isolate_weighting( { translation => 1 } );
+	my $weighting = $self->_get_translation_weighting;
 	my $resources = $self->_get_isolate_translation_resources( $job_id, $weighting );
 	return if !$resources;
 	my $locus = $task->{'params'}->{'locus'};
@@ -2756,28 +2775,8 @@ sub _print_completed_isolate_translation {
 		$self->_print_analysis_downloads( [], [], $exports );
 		return 1;
 	}
-	$self->_print_isolate_protein_characteristics( $locus, $resources->{'protein_groups'}, $weighting );
-	my $summary = get_alignment_summary( $resources->{'sites'}, { data_type => 'peptide' } );
-	$self->_print_variation_summary(
-		$locus, $summary,
-		{
-			isolate_dataset => 1,
-			translation     => 1,
-			weighting       => $weighting
-		}
-	);
-	$self->_print_variation_landscape(
-		$locus,
-		$resources->{'sites'},
-		{
-			data_type       => 'peptide',
-			isolate_dataset => 1,
-			translation     => 1,
-			operation       => 'translate',
-			weighting       => $weighting,
-			job_id          => $job_id
-		}
-	);
+	$self->_print_protein_characteristics( $locus, $resources->{'protein_groups'}, $weighting );
+	$self->_print_protein_variation( $locus, $resources->{'sites'}, $job_id, $weighting );
 	my $exports =
 	  $self->_get_isolate_export_files( $task->{'params'}->{'acquisition_job_id'}, $job_id, 'translate', 1 );
 	$self->_print_isolate_variation_downloads( $resources->{'sites'}, $weighting, $exports, 'peptide' );
@@ -2813,7 +2812,6 @@ sub _print_protein_groups {
 	say q(<table class="resultstable tablesorter">);
 	say q(<thead><tr><th>Protein group</th><th>Alleles</th>)
 	  . q(<th>Percentage</th><th>Length (aa)</th><th>Allele IDs</th></tr></thead><tbody>);
-	my $td = 1;
 	foreach my $i ( 0 .. $display_count - 1 ) {
 		my $group      = $groups->[$i];
 		my $length     = length $group->{'sequence'};
@@ -2833,25 +2831,13 @@ sub _print_protein_groups {
 			  . qq(data-group-id="$group_id" title="View protein in Sequence Explorer">)
 			  . qq($group_id</button>);
 		}
-		say qq(<tr class="td$td"><td>$group_label</td>)
-		  . qq(<td>$weight</td><td>$percentage</td><td>$length</td>)
+		my $formatted_weight = BIGSdb::Utils::commify($weight);
+		my $formatted_length = BIGSdb::Utils::commify($length);
+		say qq(<tr><td>$group_label</td>)
+		  . qq(<td>$formatted_weight</td><td>$percentage</td><td>$formatted_length</td>)
 		  . qq(<td>$alleles</td></tr>);
-		$td = $td == 1 ? 2 : 1;
 	}
 	say q(</tbody></table></div></div></details></div>);
-	return;
-}
-
-sub _print_protein_weighting_controls {
-	my ($self) = @_;
-	say q(<div class="locus_variation_controls">);
-	say q(<label>Weighting <select class="variation_weighting">);
-	say q(<option value="alleles">Allele definitions</option>);
-	say q(<option value="proteins">Distinct proteins</option>);
-	say q(</select></label>);
-	say q(</div>);
-	say q(<p class="comment variation_weighting_description"></p>);
-	say q(<div class="locus_explorer_metrics variation_weighted_summary"></div>);
 	return;
 }
 
@@ -2909,23 +2895,19 @@ sub _add_protein_variation_files {
 }
 
 sub _print_protein_variation {
-	my ( $self, $locus, $resources, $job_id ) = @_;
-	my $sites        = $resources->{'site_stats'};
-	my $unique_sites = $resources->{'unique_site_stats'};
+	my ( $self, $locus, $sites, $job_id, $weighting ) = @_;
 	return if !@$sites;
-	if ( @$sites != @$unique_sites ) {
-		$logger->error('Inconsistent protein site statistics');
-		return;
-	}
-	$self->_print_variation_landscape(
-		$locus, $sites,
-		{
-			data_type    => 'peptide',
-			unique_sites => $unique_sites,
-			job_id       => $job_id,
-			operation    => 'translate'
-		}
-	);
+	my $options = {
+		data_type       => 'peptide',
+		isolate_dataset => $self->_is_isolate_database,
+		translation     => 1,
+		operation       => 'translate',
+		weighting       => $weighting,
+		job_id          => $job_id
+	};
+	my $summary = get_alignment_summary( $sites, { data_type => 'peptide' } );
+	$self->_print_variation_summary( $locus, $summary, $options );
+	$self->_print_variation_landscape( $locus, $sites, $options );
 	return;
 }
 
@@ -3402,8 +3384,8 @@ sub _print_interface {
 	}
 	$self->_print_selection_fields($context);
 	$self->_print_custom_selection($selection);
-	$self->_print_isolate_weighting($context)
-	  if $self->_is_isolate_database;
+	$self->_print_weighting($context)
+	  if $self->_is_isolate_database || $context->{'analysis'} eq 'translate';
 	$self->_print_selection_actions($context);
 	$self->_print_analysis_navigation($context);
 	say $q->end_form;
@@ -3421,27 +3403,39 @@ sub _get_isolate_weighting {
 	return 'occurrences';
 }
 
-sub _print_isolate_weighting {
+sub _get_translation_weighting {
+	my ($self) = @_;
+	return $self->_get_isolate_weighting( { translation => 1 } )
+	  if $self->_is_isolate_database;
+	my $weighting = $self->{'cgi'}->param('weighting') // 'allele_definitions';
+	return 'distinct_proteins' if $weighting eq 'distinct_proteins';
+	return 'allele_definitions';
+}
+
+sub _print_weighting {
 	my ( $self, $context ) = @_;
 	my $q           = $self->{'cgi'};
 	my $translation = $context->{'analysis'} eq 'translate';
-	my @values      = qw(occurrences distinct_sequences);
+	my $isolates    = $self->_is_isolate_database;
+	my @values =
+	  $isolates
+	  ? qw(occurrences distinct_sequences)
+	  : ('allele_definitions');
 	push @values, 'distinct_proteins' if $translation;
+	my $weighting =
+		$translation
+	  ? $self->_get_translation_weighting
+	  : $self->_get_isolate_weighting;
+	my %labels = map { $_ => $self->_get_weighting_label( $_, { translation => $translation } ) } @values;
 	say q(<div class="le_form_grid le_weighting_options">);
 	say q(<div class="le_form_field">);
 	say q(<label for="weighting">Weighting</label>);
 	say $q->popup_menu(
-		-name   => 'weighting',
-		-id     => 'weighting',
-		-values => \@values,
-		-labels => {
-			occurrences        => 'Allele occurrences',
-			distinct_sequences => $translation
-			? 'Distinct nucleotide sequences'
-			: 'Distinct sequences',
-			distinct_proteins => 'Distinct proteins'
-		},
-		-default  => $self->_get_isolate_weighting( { translation => $translation } ),
+		-name     => 'weighting',
+		-id       => 'weighting',
+		-values   => \@values,
+		-labels   => \%labels,
+		-default  => $weighting,
 		-override => 1
 	);
 	say q(</div></div>);
