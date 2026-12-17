@@ -1454,9 +1454,10 @@ subtest 'Initial page does not perform analysis' => sub {
 		like( $html, qr/locus_explorer_initial_form/x, "Initial selection form displayed for $dbtype" );
 		like( $html, qr/Select\ a\ locus\.\.\./x,      "Locus placeholder displayed for $dbtype" );
 		unlike( $html, qr/locus_explorer_form/x, "Analytical form not displayed for $dbtype" );
-		like( $html, qr/le_initial_features/x, "Introductory features displayed for $dbtype" );
-		foreach my $feature (qw(Overview Variation Translation)) {
-			like( $html, qr{<h3>\Q$feature\E</h3>}x, "$feature feature displayed for $dbtype" );
+		like( $html, qr/id="resultspanel"/x, "Information panel displayed for $dbtype" );
+		unlike( $html, qr/le_feature_grid/x, "Obsolete feature cards not rendered for $dbtype" );
+		foreach my $feature ( 'Overview', 'Variation', 'Codon usage', 'Translation' ) {
+			like( $html, qr{<strong>\Q$feature\E:</strong>}x, "$feature described for $dbtype" );
 		}
 	}
 };
@@ -2393,7 +2394,11 @@ subtest 'Isolate variation landscape renders supported controls' => sub {
 	}
 	unlike( $html, qr/variation_sequence_explorer/x, 'Sequence Explorer not rendered without inspection resource' );
 	unlike( $html, qr/variation_inspection_copy/x,   'Membership copy control not rendered' );
-	like( $html, qr/weighted\ by\ allele\ designation\ occurrences/x, 'Weighting description displayed' );
+	unlike(
+		$html,
+		qr/weighted\ by\ allele\ designation\ occurrences/x,
+		'Weighting description not repeated in landscape'
+	);
 	my ($json) = $html =~ m{<script\ type="application/json"\ class="variation_data">(.*?)</script>}sx;
 	ok( defined $json, 'Landscape JSON rendered' );
 	my $data = decode_json($json);
@@ -5309,5 +5314,27 @@ subtest 'Sequence job authorisation requires job manager' => sub {
 		ok( !$plugin->_get_authorised_sequence_job( 'BIGSdb_12345', $module ),
 			"Unavailable job manager handled for $module" );
 	}
+};
+subtest 'Variation summary explanatory text rendered once' => sub {
+	my $plugin  = make_versioned_isolate_plugin();
+	my $sites   = get_site_stats( [ { sequence => 'ACGT', weight => 2 } ], { data_type => 'DNA' } );
+	my $summary = BIGSdb::SequenceAnalysis::get_alignment_summary( $sites, { data_type => 'DNA' } );
+	my $html    = q();
+	{
+		open( my $fh, '>', \$html ) or die $!;
+		local *STDOUT = $fh;
+		$plugin->_print_variation_summary(
+			'test_locus',
+			$summary,
+			{
+				isolate_dataset => 1,
+				weighting       => 'occurrences'
+			}
+		);
+	}
+	my $count = () = $html =~ /Position\ categories\ may\ overlap/gx;
+	is( $count, 1, 'Explanatory text rendered once' );
+	$count = () = $html =~ /Mean\ statistics\ exclude/gx;
+	is( $count, 1, 'Mean statistics explanation rendered once' );
 };
 done_testing;

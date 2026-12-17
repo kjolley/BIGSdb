@@ -441,6 +441,29 @@ button.le_button.small_submit:disabled:hover {
 	min-height: 300px;
 }
 
+.variation_chart .bb-line {
+	stroke-width: 1.5px;
+}
+
+.variation_chart .bb-ygrid {
+	stroke: var(--border-dark);
+	stroke-opacity: 0.35;
+}
+
+.variation_chart .bb-axis .tick text {
+	font-size: 13px;
+}
+
+.variation_chart .bb-axis-x-label,
+.variation_chart .bb-axis-y-label {
+	font-size: 14px;
+	font-weight: 500;
+}
+
+.variation_chart .bb-tooltip {
+	font-size: 13px;
+}
+
 .variation_selected_line line {
 	stroke: #c28b30;
 	stroke-width: 1.5px;
@@ -449,9 +472,9 @@ button.le_button.small_submit:disabled:hover {
 
 .locus_residue_map_section,
 .variation_site_panel {
-	border-top: 1px solid var(--button-small-border);
-	margin-top: 1.2em;
-	padding-top: 0.8em;
+	border-top: 1px solid var(--border);
+	margin-top: 0.8em;
+	padding-top: 0.6em;
 }
 
 .variation_legend {
@@ -952,7 +975,7 @@ button.variation_protein_group:hover {
 	display: flex;
 	align-items: center;
 	gap: 0.7em;
-	padding: 0.8em 1em;
+	padding: 0.6em 0.8em;
 	background: var(--bg-panel-alt);
 	color: var(--text);
 	border-radius: 4px;
@@ -1011,7 +1034,7 @@ button.variation_protein_group:hover {
 .le_details_content {
 	box-sizing: border-box;
 	min-width: 0;
-	padding: 1em;
+	padding: 0.8em;
 }
 
 .le_details_content> :first-child {
@@ -1079,8 +1102,7 @@ button.variation_protein_group:hover {
 	max-height: 650px;
 	overflow: auto;
 	isolation: isolate;
-	border: 1px solid rgba(128, 128, 128, 0.25);
-	border-radius: 0.4em;
+	border: 1px solid var(--border);
 }
 
 .sequence_alignment_table {
@@ -1179,9 +1201,9 @@ button.variation_protein_group:hover {
 
 .sequence_residue span {
 	display: block;
-	margin: 1px;
+	margin: 0;
 	padding: 0.25em 0;
-	border-radius: 2px;
+	border-radius: 0;
 }
 
 .sequence_coloured span {
@@ -1265,4 +1287,23 @@ button.variation_protein_group:hover {
 .sequence_position {
 	width: 6em;
 	font-variant-numeric: tabular-nums;
+}
+
+div.box.le_dataset_provenance,
+div.box#isolate_dataset_summary,
+div.box.le_variation_summary,
+div.box.locus_variation_landscape {
+	padding-top: 0.6em;
+	padding-bottom: 0.6em;
+	margin-bottom: 0.3em;
+}
+
+.le_dataset_provenance p {
+	margin: 0.3em 0;
+}
+
+#isolate_dataset_summary > :first-child,
+.le_variation_summary > :first-child,
+.locus_variation_landscape > :first-child {
+	margin-top: 0.3em;
 }

@@ -1112,9 +1112,12 @@ var BIGSdbLocusExplorer = (function() {
                     }
                 }
             },
-            color: {
-                pattern: ['#428d9c']
-            },
+			color: {
+			    pattern: [
+			        getComputedStyle(this.$root[0])
+			            .getPropertyValue('--brand-primary').trim() || '#4f7db8'
+			    ]
+			},
             size: {
                 height: 300
             },

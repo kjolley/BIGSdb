@@ -1955,19 +1955,13 @@ sub _print_variation_summary {
 	);
 	push @items, [ 'Positions with stops', $summary->{'positions_with_stops'} ]
 	  if $summary->{'positions_with_stops'};
-	say q(<div class="box">);
+	say q(<div class="box le_variation_summary">);
 	say qq(<h3>$cleaned</h3>);
 	$self->_print_metrics( \@items );
-
-	if ( $options->{'isolate_dataset'} ) {
-		my $description = $self->_get_weighting_description( $weighting, $options );
-		say qq(<p class="comment">$description );
-		say q(Position categories may overlap. )
-		  . q(Mean statistics exclude positions where the metric is undefined.</p>);
-	} else {
-		say q(<p class="comment">Statistics describe the selected allele definitions, not isolate frequencies. );
-	}
-	say q(Position categories may overlap. ) . q(Mean statistics exclude positions where the metric is undefined.</p>);
+	my $description = $self->_get_weighting_description( $weighting, $options );
+	say qq(<p class="comment">$description );
+	say q(Position categories may overlap. )
+	  . q(Mean statistics exclude positions where the metric is undefined.</p>);
 	say q(</div>);
 	return;
 }
@@ -2112,9 +2106,6 @@ sub _print_variation_landscape {
 	} else {
 		say q(<h3>Variation landscape</h3>);
 	}
-	my $weighting = $options->{'weighting'} // ( $options->{'isolate_dataset'} ? 'occurrences' : 'allele_definitions' );
-	my $description = $self->_get_weighting_description( $weighting, $options );
-	say qq(<p class="comment">$description</p>);
 	say q(<div class="locus_variation_controls">);
 	say q(<label>Metric <select class="variation_metric">);
 	say q(<option value="entropy">Shannon entropy</option>);
