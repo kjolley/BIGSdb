@@ -5272,4 +5272,42 @@ subtest 'Isolate protein membership respects allele identifier format' => sub {
 	$result = $plugin->_get_isolate_group_membership($resource);
 	is_deeply( $result->{'ids'}, [ '10', '2', '3' ], 'Non-integer allele identifiers sorted lexically' );
 };
+subtest 'Analysis responses prohibit cache storage' => sub {
+	my $plugin = make_plugin();
+	my $q      = $plugin->{'cgi'};
+	my %types  = (
+		analysisStatus   => 'json',
+		analysisResults  => 'no_header',
+		sequenceWindow   => 'json',
+		sequenceDownload => 'text'
+	);
+	foreach my $function ( sort keys %types ) {
+		$q->param( function => $function );
+		my $values = $plugin->get_initiation_values;
+		is( $values->{'type'}, $types{$function}, "Correct response type for $function" );
+		ok( $values->{'noCache'}, "Expiry header suppressed for $function" );
+		ok( $values->{'noStore'}, "Cache storage prohibited for $function" );
+	}
+	$q->delete('function');
+	my $values = $plugin->get_initiation_values;
+	ok( $values->{'noCache'}, 'Normal page expiry suppressed' );
+	ok( $values->{'noStore'}, 'Normal page cache storage prohibited' );
+};
+subtest 'Malformed acquisition metadata rejected' => sub {
+	foreach my $metadata ( undef, [], 'invalid' ) {
+		my ( $plugin, $job_id ) = make_acquisition_plugin('finished');
+		$plugin->{'jobManager'}->{'data'}->{$job_id}->{'dataset_metadata'} = $metadata;
+		my $task = $plugin->_get_authorised_acquisition_job($job_id);
+		ok( $task,                                                 'Acquisition job authorised' );
+		ok( !$plugin->_get_acquisition_metadata( $job_id, $task ), 'Malformed acquisition metadata rejected' );
+	}
+};
+subtest 'Sequence job authorisation requires job manager' => sub {
+	my $plugin = make_plugin();
+	delete $plugin->{'jobManager'};
+	foreach my $module (qw(SequenceAlignment SequenceAcquisition)) {
+		ok( !$plugin->_get_authorised_sequence_job( 'BIGSdb_12345', $module ),
+			"Unavailable job manager handled for $module" );
+	}
+};
 done_testing;

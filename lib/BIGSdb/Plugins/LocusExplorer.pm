@@ -33,12 +33,12 @@ use BIGSdb::SequenceAnalysis qw(
 use BIGSdb::IsolateSequenceDataset;
 use BIGSdb::SequenceDataset qw(get_dataset_isolate_ids get_sequence_allele_index);
 use BIGSdb::Utils;
-use Digest::SHA       qw(sha256_hex);
-use JSON              qw(encode_json decode_json);
-use Time::Local       qw(timegm);
-use Log::Log4perl     qw(get_logger);
-use Fcntl             qw(O_WRONLY O_CREAT O_EXCL);
-use List::Util        qw(any);
+use Digest::SHA   qw(sha256_hex);
+use JSON          qw(encode_json decode_json);
+use Time::Local   qw(timegm);
+use Log::Log4perl qw(get_logger);
+use Fcntl         qw(O_WRONLY O_CREAT O_EXCL);
+use List::Util    qw(any);
 my $logger = get_logger('BIGSdb.Plugins');
 use constant MAX_SEQUENCES                 => 5000;
 use constant MAX_DISPLAY_PROTEIN_GROUPS    => 100;
@@ -146,13 +146,15 @@ sub get_initiation_values {
 	{
 		return {
 			type    => 'json',
-			noCache => 1
+			noCache => 1,
+			noStore => 1
 		};
 	}
 	if ( $function eq 'analysisResults' ) {
 		return {
 			type    => 'no_header',
-			noCache => 1
+			noCache => 1,
+			noStore => 1
 		};
 	}
 	return {
@@ -162,6 +164,7 @@ sub get_initiation_values {
 		pluginJS           => 'LocusExplorer.min.js',
 		pluginCSS          => 'LocusExplorer.min.css',
 		noCache            => 1,
+		noStore            => 1,
 		allowExpand        => 1
 	};
 }
@@ -1426,6 +1429,7 @@ sub _get_authorised_sequence_job {
 	return if !defined $job_id;
 	return if $job_id !~ /\ABIGSdb_[0-9_]+\z/x;
 	my $manager = $self->{'jobManager'};
+	return if !$manager;
 	my $job     = $manager->get_job($job_id);
 	return if !$job;
 	return if $job->{'module'} ne $module;
@@ -1518,6 +1522,7 @@ sub _get_acquisition_metadata {
 	my $provider = $self->_get_isolate_dataset_provider;
 	return if !$provider->all_isolates_visible($ids);
 	my $metadata = $manager->get_job_data( $job_id, 'dataset_metadata' );
+	return if ref $metadata ne 'HASH';
 	return if ( $metadata->{'version'}      // q() ) ne '2';
 	return if ( $metadata->{'dataset_type'} // q() ) ne 'isolate_sequences';
 	return if ( $metadata->{'locus'}        // q() ) ne $params->{'locus'};
@@ -2017,7 +2022,6 @@ sub _get_variation_landscape_data {
 			delete $data->{'resource'};
 		}
 	}
-
 	return $data;
 }
 
