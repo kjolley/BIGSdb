@@ -46,14 +46,14 @@
 	margin: 0;
 	font: inherit;
 	color: var(--text);
-	background: var(--bg-page);
+	background-color: var(--bg-page);
 	border: 1px solid var(--selects-border);
 	border-radius: 3px;
 }
 
 .le_form_field>select {
 	height: var(--le-control-height);
-	padding: 0 0.6em;
+	padding: 0 2em 0 0.6em;
 }
 
 .le_form_field>textarea {
@@ -67,11 +67,14 @@
 	margin-bottom: 0.5em;
 }
 
+
+
 /* Match Select2 to the native selection control. */
 
 .le_form_field .select2-container {
 	width: 100% !important;
 	min-width: 0;
+	font: inherit;
 }
 
 .le_form_field .select2-selection--single {
@@ -81,7 +84,8 @@
 	height: var(--le-control-height);
 	border: 1px solid var(--selects-border);
 	border-radius: 3px;
-	background: var(--bg-page);
+	background-color: var(--bg-page);
+	color: var(--text);
 }
 
 .le_form_field .select2-selection__rendered {
@@ -89,16 +93,18 @@
 	min-width: 0;
 	padding: 0 2em 0 0.6em !important;
 	line-height: normal !important;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .le_form_field .select2-selection__arrow {
 	height: 100% !important;
 }
 
-.le_form_field .select2-selection__rendered {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+.le_form_field .select2-selection--single:focus-visible {
+	outline: 2px solid var(--brand-primary);
+	outline-offset: 2px;
 }
 
 .locus_explorer_selection #custom_allele_selection {
@@ -182,20 +188,20 @@ button.locus_explorer_tab .fas {
 button.locus_explorer_tab:focus-visible,
 .le_form_field select:focus-visible,
 .le_form_field textarea:focus-visible {
-	outline: 2px solid currentColor;
+	outline: 2px solid var(--brand-primary);
 	outline-offset: 2px;
 }
 
-
 /* Locus Explorer analytical controls */
 
-button.le_button {
+button.le_button,
+a.le_button {
 	box-sizing: border-box;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
 	gap: 0.5em;
-	min-height: 2.4em;
+	min-height: 2.5em;
 	padding: 0.35em 0.8em;
 	margin: 0;
 	border-radius: 4px;
@@ -209,7 +215,8 @@ button.le_button.small_submit {
 	font-weight: 600;
 }
 
-button.le_button .fas {
+button.le_button .fas,
+a.le_button .fas {
 	font-size: 0.9em;
 	flex-shrink: 0;
 }
@@ -234,7 +241,8 @@ button.le_compact_button {
 	font-size: 0.9em;
 }
 
-button.le_button:focus-visible {
+button.le_button:focus-visible,
+a.le_button:focus-visible {
 	outline: 2px solid var(--brand-primary);
 	outline-offset: 2px;
 }
@@ -482,7 +490,8 @@ button.le_button.small_submit:disabled:hover {
 	cursor: default;
 }
 
-.locus_variation_controls select.sequence_width {
+.locus_variation_controls select.sequence_width,
+.locus_variation_controls select.variation_map_width {
 	min-width: 10em;
 }
 
@@ -759,11 +768,19 @@ a.variation_allele_id:hover {
 }
 
 .le_codon_colour_controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.7em 0.5em;
 	margin-bottom: 1em;
 }
 
 .le_codon_colour_controls label {
-	margin-right: 0.5em;
+	font-size: 0.95em;
+}
+
+.le_codon_colour_controls .le_codon_colour_legend {
+	flex-basis: 100%;
 }
 
 .le_codon_colour_legend {
@@ -1273,20 +1290,25 @@ button.variation_protein_group:hover {
 .locus_variation_controls select,
 .locus_variation_controls input[type="number"],
 .sequence_navigation input[type="number"],
-.variation_region_controls input[type="number"] {
+.variation_region_controls select,
+.variation_region_controls input[type="number"],
+.le_codon_colour_controls select {
 	box-sizing: border-box;
-	height: 2.4em;
+	height: 2.5em;
 	margin: 0;
-	padding: 0.3em 0.5em;
+	padding: 0.3em 0.6em;
 	border: 1px solid var(--selects-border);
 	border-radius: 3px;
-	background: var(--bg-page);
+	background-color: var(--bg-page);
 	color: var(--text);
 	font: inherit;
 }
 
-.locus_variation_controls select {
+.locus_variation_controls select,
+.variation_region_controls select,
+.le_codon_colour_controls select {
 	max-width: 100%;
+	padding: 0 2em 0 0.6em;
 }
 
 .locus_variation_controls input[type="checkbox"] {
@@ -1296,7 +1318,9 @@ button.variation_protein_group:hover {
 .locus_variation_controls input:focus-visible,
 .locus_variation_controls select:focus-visible,
 .sequence_navigation input:focus-visible,
-.variation_region_controls input:focus-visible {
+.variation_region_controls input:focus-visible,
+.variation_region_controls select:focus-visible,
+.le_codon_colour_controls select:focus-visible {
 	outline: 2px solid var(--brand-primary);
 	outline-offset: 2px;
 }
