@@ -282,7 +282,6 @@ var BIGSdbLocusExplorer = (function() {
 
 
     function Landscape(root) {
-        this.root = root;
         this.$root = $(root);
 
         this.data = JSON.parse(

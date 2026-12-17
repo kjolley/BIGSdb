@@ -277,13 +277,6 @@ button.le_button.small_submit:disabled:hover {
 	cursor: progress;
 }
 
-.le_incomplete_option {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 0.6em;
-}
-
 .le_intro {
 	font-size: 1.1em;
 	line-height: 1.6;
@@ -342,27 +335,10 @@ button.le_button.small_submit:disabled:hover {
 	}
 }
 
-
-.locus_explorer_summary {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(10em, 1fr));
-	gap: 0.5em 1em;
-	max-width: 45em;
-}
-
-.locus_explorer_summary dt {
-	font-weight: bold;
-}
-
-.locus_explorer_summary dd {
-	margin: 0;
-}
-
 #locus_explorer_form textarea {
 	max-width: 100%;
 	box-sizing: border-box;
 }
-
 
 .locus_explorer_metrics {
 	display: grid;
@@ -434,7 +410,6 @@ button.le_button.small_submit:disabled:hover {
 
 /* Locus Explorer variation landscape */
 
-.locus_variation_summary,
 .variation_site_stats {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
@@ -793,7 +768,6 @@ a.variation_allele_id:hover {
 
 @media (max-width: 600px) {
 
-	.locus_variation_summary,
 	.variation_site_stats {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}

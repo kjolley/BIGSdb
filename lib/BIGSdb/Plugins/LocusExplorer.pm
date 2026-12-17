@@ -33,7 +33,6 @@ use BIGSdb::SequenceAnalysis qw(
 use BIGSdb::IsolateSequenceDataset;
 use BIGSdb::SequenceDataset qw(get_dataset_isolate_ids get_sequence_allele_index);
 use BIGSdb::Utils;
-use BIGSdb::Constants qw(TEXT_FILE);
 use Digest::SHA       qw(sha256_hex);
 use JSON              qw(encode_json decode_json);
 use Time::Local       qw(timegm);
