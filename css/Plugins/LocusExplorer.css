@@ -427,9 +427,13 @@ button.le_button.small_submit:disabled:hover {
 	cursor: default;
 }
 
-.locus_variation_controls select.sequence_width,
 .locus_variation_controls select.variation_map_width {
 	min-width: 10em;
+}
+
+.locus_variation_controls select.sequence_width {
+	min-width: 18em;
+	max-width: 100%;
 }
 
 .variation_position {

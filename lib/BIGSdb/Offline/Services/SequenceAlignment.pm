@@ -26,6 +26,8 @@ use BIGSdb::Exceptions;
 use BIGSdb::SequenceAlignment qw(
   align_sequences
   align_protein_sequences
+  MAX_ALIGNMENT_SEQUENCES
+  MAX_ALIGNMENT_RESIDUES
 );
 use BIGSdb::SequenceAnalysis qw(
   get_site_stats
@@ -36,8 +38,6 @@ use BIGSdb::SequenceAnalysis qw(
 use Log::Log4perl qw(get_logger);
 use Try::Tiny;
 my $logger = get_logger('BIGSdb.Offline.Services');
-use constant MAX_SEQUENCES => 5000;
-use constant MAX_RESIDUES  => 10_000_000;
 
 sub get_attributes {
 	return {
@@ -273,11 +273,12 @@ sub _validate_input {
 	  if $data_type ne 'DNA' && $data_type ne 'peptide';
 	BIGSdb::Exception::Plugin->throw('No sequence records available.')
 	  if ref $records ne 'ARRAY' || !@$records;
-	my $max_sequences = $self->{'config'}->{'sequence_alignment_max_sequences'} // MAX_SEQUENCES;
-	my $max_residues  = $self->{'config'}->{'sequence_alignment_max_residues'}  // MAX_RESIDUES;
+	my $max_sequences = $self->{'config'}->{'sequence_alignment_max_sequences'} // MAX_ALIGNMENT_SEQUENCES;
+	my $max_residues  = $self->{'config'}->{'sequence_alignment_max_residues'}  // MAX_ALIGNMENT_RESIDUES;
 	BIGSdb::Exception::Plugin->throw('Sequence count exceeds alignment limit.')
 	  if @$records > $max_sequences;
 	my $residue_count = 0;
+
 	foreach my $record (@$records) {
 		BIGSdb::Exception::Plugin->throw('Invalid sequence record.')
 		  if ref $record ne 'HASH'

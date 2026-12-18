@@ -25,13 +25,18 @@ use Carp       qw(croak);
 use File::Temp qw(tempdir);
 use File::Path qw(remove_tree);
 use POSIX      qw(_exit);
+use constant MAX_ALIGNMENT_SEQUENCES => 20_000;
+use constant MAX_ALIGNMENT_RESIDUES  => 100_000_000;
 our @EXPORT_OK = qw(
   write_fasta
   read_fasta
   align_sequences
   validate_alignment
   align_protein_sequences
+  MAX_ALIGNMENT_SEQUENCES
+  MAX_ALIGNMENT_RESIDUES
 );
+
 
 sub write_fasta {
 	my ( $filename, $records ) = @_;

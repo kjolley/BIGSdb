@@ -33,12 +33,16 @@ use BIGSdb::SequenceAnalysis qw(
 use BIGSdb::IsolateSequenceDataset;
 use BIGSdb::SequenceDataset qw(get_dataset_isolate_ids get_sequence_allele_index);
 use BIGSdb::Utils;
-use Digest::SHA   qw(sha256_hex);
-use JSON          qw(encode_json decode_json);
-use Time::Local   qw(timegm);
-use Log::Log4perl qw(get_logger);
-use Fcntl         qw(O_WRONLY O_CREAT O_EXCL);
-use List::Util    qw(any);
+use Digest::SHA               qw(sha256_hex);
+use JSON                      qw(encode_json decode_json);
+use Time::Local               qw(timegm);
+use Log::Log4perl             qw(get_logger);
+use Fcntl                     qw(O_WRONLY O_CREAT O_EXCL);
+use List::Util                qw(any);
+use BIGSdb::SequenceAlignment qw(
+  MAX_ALIGNMENT_SEQUENCES
+  MAX_ALIGNMENT_RESIDUES
+);
 my $logger = get_logger('BIGSdb.Plugins');
 use constant MAX_SEQUENCES                 => 5000;
 use constant MAX_DISPLAY_PROTEIN_GROUPS    => 100;
@@ -49,7 +53,8 @@ use constant MAX_SEQUENCE_SELECTION_LENGTH => 65_536;
 use constant DEFAULT_SEQUENCE_ROWS         => 25;
 use constant MAX_SEQUENCE_ROWS             => 100;
 use constant DEFAULT_SEQUENCE_WIDTH        => 50;
-use constant MAX_SEQUENCE_WIDTH            => 200;
+use constant MAX_SEQUENCE_WIDTH            => 5000;
+use constant MAX_SEQUENCE_CELLS            => 50_000;
 
 sub get_attributes {
 	my ($self) = @_;
@@ -1344,9 +1349,40 @@ sub _acquisition_parameters_match {
 	return 1;
 }
 
+sub _get_alignment_limit_error {
+	my ( $self, $records ) = @_;
+	my $max_sequences  = $self->{'config'}->{'sequence_alignment_max_sequences'} // MAX_ALIGNMENT_SEQUENCES;
+	my $max_residues   = $self->{'config'}->{'sequence_alignment_max_residues'}  // MAX_ALIGNMENT_RESIDUES;
+	my $sequence_count = scalar @$records;
+	if ( $sequence_count > $max_sequences ) {
+		my $actual = BIGSdb::Utils::commify($sequence_count);
+		my $limit  = BIGSdb::Utils::commify($max_sequences);
+		return
+			qq(The selected dataset contains $actual sequences. )
+		  . qq(The maximum permitted for sequence alignment is $limit. )
+		  . q(Please select fewer sequences.);
+	}
+	my $residue_count = 0;
+	$residue_count += length $_->{'sequence'} foreach @$records;
+	if ( $residue_count > $max_residues ) {
+		my $actual = BIGSdb::Utils::commify($residue_count);
+		my $limit  = BIGSdb::Utils::commify($max_residues);
+		return
+			qq(The selected sequences contain $actual residues in total. )
+		  . qq(The maximum permitted for sequence alignment is $limit. )
+		  . q(Please select fewer sequences.);
+	}
+	return;
+}
+
 sub _start_alignment {
 	my ( $self, $context, $records, $options ) = @_;
 	$options //= {};
+	my $error = $self->_get_alignment_limit_error($records);
+	if ($error) {
+		$self->print_bad_status( { message => $error } );
+		return;
+	}
 	my $q     = $self->{'cgi'};
 	my $owner = $self->get_analysis_owner;
 	if ( !$owner ) {
@@ -1960,8 +1996,7 @@ sub _print_variation_summary {
 	$self->_print_metrics( \@items );
 	my $description = $self->_get_weighting_description( $weighting, $options );
 	say qq(<p class="comment">$description );
-	say q(Position categories may overlap. )
-	  . q(Mean statistics exclude positions where the metric is undefined.</p>);
+	say q(Position categories may overlap. ) . q(Mean statistics exclude positions where the metric is undefined.</p>);
 	say q(</div>);
 	return;
 }
@@ -2179,14 +2214,19 @@ sub _print_sequence_explorer {
 		$self->_print_sequence_sort_control;
 	}
 	say q(<label>Window <select class="sequence_width">);
-	foreach my $width (qw(25 50 100 200)) {
-		my $selected = $width == 50 ? ' selected' : q();
-		say qq(<option value="$width"$selected>$width positions</option>);
+	foreach my $width (qw(25 50 100 200 500 1000)) {
+		my $selected  = $width == DEFAULT_SEQUENCE_WIDTH ? ' selected' : q();
+		my $formatted = BIGSdb::Utils::commify($width);
+		say qq(<option value="$width"$selected>$formatted positions</option>);
+	}
+	if ( $length <= MAX_SEQUENCE_WIDTH ) {
+		my $formatted = BIGSdb::Utils::commify($length);
+		say qq(<option value="$length">Whole alignment ($formatted positions)</option>);
 	}
 	say q(</select></label>);
-	say q(<label>Rows <select class="sequence_rows">);
-	foreach my $rows (qw(10 25 50 100)) {
-		my $selected = $rows == 25 ? ' selected' : q();
+	say q(<label>Rows <select class="sequence_rows" ) . qq(data-max-cells="@{[MAX_SEQUENCE_CELLS]}">);
+	foreach my $rows (qw(5 10 25 50 100)) {
+		my $selected = $rows == DEFAULT_SEQUENCE_ROWS ? ' selected' : q();
 		say qq(<option value="$rows"$selected>$rows</option>);
 	}
 	say q(</select></label></div>);
@@ -4936,8 +4976,10 @@ sub _get_sequence_window {
 	return if !$window;
 	my $pagination = $self->_get_inspection_pagination( DEFAULT_SEQUENCE_ROWS, MAX_SEQUENCE_ROWS );
 	return if !$pagination;
+	return if $window->{'width'} * $pagination->{'limit'} > MAX_SEQUENCE_CELLS;
 	my $isolate_dataset = ( $resource->{'dataset_type'} // q() ) eq 'isolate_sequences';
 	my $order;
+
 	if ($isolate_dataset) {
 		$order = $self->_get_isolate_sequence_sort_order($resource);
 		return if !defined $order;

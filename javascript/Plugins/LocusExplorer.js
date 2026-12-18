@@ -1112,9 +1112,9 @@ var BIGSdbLocusExplorer = (function() {
                     }
                 }
             },
-			color: {
-			    pattern: [getBrandColour(this.$root[0])]
-			},
+            color: {
+                pattern: [getBrandColour(this.$root[0])]
+            },
             size: {
                 height: 300
             },
@@ -1302,6 +1302,32 @@ var BIGSdbLocusExplorer = (function() {
             end: start + width - 1,
             width: width
         };
+    };
+
+    Landscape.prototype.updateSequenceRowLimit = function() {
+        const $rows = this.$root.find('.sequence_rows');
+        const width = this.getSequenceWindow().width;
+        const maxCells = Number($rows.attr('data-max-cells'));
+        const maxRows = Math.floor(maxCells / width);
+        const current = Number($rows.val());
+
+        let largest = 0;
+
+        $rows.find('option').each(function() {
+            const rows = Number(this.value);
+            const allowed = rows <= maxRows;
+
+            $(this).prop('disabled', !allowed);
+
+            if (allowed) {
+                largest = Math.max(largest, rows);
+            }
+        });
+
+		if (current > maxRows) {
+		    $rows.val(String(largest)).trigger('change.select2');
+		    this.sequenceOffset = 0;
+		}
     };
 
     Landscape.prototype.isCustomSequenceMode = function(mode) {
@@ -2215,11 +2241,14 @@ var BIGSdbLocusExplorer = (function() {
 
         $viewer.find('.sequence_position').val(this.selected);
 
+        const wholeAlignment = window.width === this.sites.length;
+
         $viewer.find('.sequence_previous')
-            .prop('disabled', this.selected === 1);
+            .prop('disabled', wholeAlignment || this.selected === 1);
 
         $viewer.find('.sequence_next')
-            .prop('disabled', this.selected === this.sites.length);
+            .prop('disabled',
+                wholeAlignment || this.selected === this.sites.length);
 
         const parameters = {
             start: window.start,
@@ -3561,6 +3590,7 @@ var BIGSdbLocusExplorer = (function() {
         }
 
         $viewer.prop('hidden', false);
+        this.updateSequenceRowLimit();
         const translated =
             this.data.resource.operation === 'translate';
 
@@ -3579,6 +3609,7 @@ var BIGSdbLocusExplorer = (function() {
         });
 
         $viewer.find('.sequence_width').on('change', function() {
+            self.updateSequenceRowLimit();
             self.updateSequenceExplorer();
         });
 
@@ -4238,21 +4269,21 @@ var BIGSdbLocusExplorer = (function() {
             $legend.append($key);
         });
     }
-	
-	function getBrandColour(element) {
-	    return getComputedStyle(element || document.documentElement)
-	        .getPropertyValue('--brand-primary').trim() || '#4f7db8';
-	}
 
-	function generateChart(config) {
-	    const element = $(config.bindto)[0];
+    function getBrandColour(element) {
+        return getComputedStyle(element || document.documentElement)
+            .getPropertyValue('--brand-primary').trim() || '#4f7db8';
+    }
 
-	    config.color = Object.assign({}, config.color, {
-	        pattern: [getBrandColour(element)]
-	    });
+    function generateChart(config) {
+        const element = $(config.bindto)[0];
 
-	    return bb.generate(config);
-	}
+        config.color = Object.assign({}, config.color, {
+            pattern: [getBrandColour(element)]
+        });
+
+        return bb.generate(config);
+    }
 
     function generatePropertyChart(config, residues) {
         const $panel = $(config.bindto)
@@ -4347,9 +4378,9 @@ var BIGSdbLocusExplorer = (function() {
             );
     }
 
-	return {
-	    initialise: initialise,
-	    generateChart: generateChart,
-	    generatePropertyChart: generatePropertyChart
-	};
+    return {
+        initialise: initialise,
+        generateChart: generateChart,
+        generatePropertyChart: generatePropertyChart
+    };
 }());

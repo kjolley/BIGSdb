@@ -821,11 +821,81 @@ subtest 'Invalid sequence window parameters' => sub {
 	$q->param( start => 5 );
 	ok( !$plugin->_get_sequence_window($resource), 'Start beyond alignment rejected' );
 	$q->param( start => 1 );
-	$q->param( width => 201 );
+	$q->param( width => 5001 );
 	ok( !$plugin->_get_sequence_window($resource), 'Excessive window width rejected' );
 	$q->param( width => 50 );
 	$q->param( limit => 101 );
 	ok( !$plugin->_get_sequence_window($resource), 'Excessive row count rejected' );
+};
+subtest 'Large sequence windows and rendering limits' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $q        = $plugin->{'cgi'};
+	my $resource = {
+		locus     => 'test_locus',
+		operation => 'align',
+		data_type => 'DNA',
+		records   => [ map { +{ id => "$_", sequence => 'ACGT' x 1250 } } 1 .. 100 ]
+	};
+	my @cases = (
+		[ 200,  100, 1 ],
+		[ 500,  100, 1 ],
+		[ 1000, 50,  1 ],
+		[ 1000, 51,  0 ],
+		[ 2500, 20,  1 ],
+		[ 2500, 21,  0 ],
+		[ 5000, 10,  1 ],
+		[ 5000, 11,  0 ],
+		[ 5001, 1,   0 ]
+	);
+	foreach my $case (@cases) {
+		my ( $width, $limit, $valid ) = @$case;
+		$q->param( start => 1 );
+		$q->param( width => $width );
+		$q->param( limit => $limit );
+		my $result = $plugin->_get_sequence_window($resource);
+		is( $result ? 1 : 0, $valid, "Window $width with $limit rows" );
+		next if !$result;
+		is( scalar @{ $result->{'records'} },               $limit, 'Requested number of records returned' );
+		is( length $result->{'records'}->[0]->{'sequence'}, $width, 'Complete requested sequence fragment returned' );
+	}
+};
+subtest 'Sequence cell limit uses effective window width' => sub {
+	my $plugin   = make_inspection_plugin('align');
+	my $q        = $plugin->{'cgi'};
+	my $resource = {
+		locus     => 'test_locus',
+		operation => 'align',
+		data_type => 'DNA',
+		records   => [ map { +{ id => "$_", sequence => 'ACGT' x 150 } } 1 .. 100 ]
+	};
+	$q->param( start => 1 );
+	$q->param( width => 1000 );
+	$q->param( limit => 50 );
+	my $result = $plugin->_get_sequence_window($resource);
+	ok( $result, 'Large requested window accepted for short alignment' );
+	is( $result->{'width'},               600, 'Effective width is alignment length' );
+	is( scalar @{ $result->{'records'} }, 50,  'Fifty rows returned' );
+	$q->param( limit => 100 );
+	ok( !$plugin->_get_sequence_window($resource), 'Effective cell count above limit rejected' );
+};
+subtest 'Sequence Explorer offers whole alignment within width limit' => sub {
+	my $plugin = make_plugin();
+	foreach my $length ( 1482, 5000, 5001 ) {
+		my $html = q();
+		{
+			open( my $fh, '>', \$html ) or die $!;
+			local *STDOUT = $fh;
+			$plugin->_print_sequence_explorer($length);
+		}
+		like( $html, qr/<option\ value="500">500\ positions<\/option>/x,    '500-position window available' );
+		like( $html, qr/<option\ value="1000">1,000\ positions<\/option>/x, '1000-position window available' );
+		is(
+			$html =~ /Whole\ alignment/x ? 1 : 0,
+			$length <= 5000              ? 1 : 0,
+			"Whole alignment availability for length $length"
+		);
+		like( $html, qr/data-max-cells="50000"/x, 'Rendering limit supplied to JavaScript' );
+	}
 };
 subtest 'Site profile allele identifiers' => sub {
 	my $plugin   = make_inspection_plugin('align');
@@ -2948,11 +3018,7 @@ subtest 'Codon property chart JavaScript generation' => sub {
 		if ( $chart->{'property_colouring'} ) {
 			like( $javascript, qr/\ABIGSdbLocusExplorer\.generatePropertyChart\(/x, 'Property chart wrapper used' );
 		} else {
-			like(
-	$javascript,
-	qr/\ABIGSdbLocusExplorer\.generateChart\(/x,
-	'Branded chart generator used'
-);
+			like( $javascript, qr/\ABIGSdbLocusExplorer\.generateChart\(/x, 'Branded chart generator used' );
 		}
 	}
 };
@@ -3031,10 +3097,10 @@ subtest 'Nucleotide composition retains standard colouring' => sub {
 		ok( !exists $datum->{'amino_acid'}, 'No amino acid metadata for nucleotide residues' );
 	}
 	like(
-	$plugin->_get_overview_chart_javascript($composition),
-	qr/\ABIGSdbLocusExplorer\.generateChart\(/x,
-	'Branded chart generator used'
-);
+		$plugin->_get_overview_chart_javascript($composition),
+		qr/\ABIGSdbLocusExplorer\.generateChart\(/x,
+		'Branded chart generator used'
+	);
 };
 subtest 'Locus Explorer declares plugin stylesheet' => sub {
 	my $plugin = make_plugin();
@@ -5344,5 +5410,38 @@ subtest 'Variation summary explanatory text rendered once' => sub {
 	is( $count, 1, 'Explanatory text rendered once' );
 	$count = () = $html =~ /Mean\ statistics\ exclude/gx;
 	is( $count, 1, 'Mean statistics explanation rendered once' );
+};
+subtest 'Alignment input limits reported before submission' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'config'}->{'sequence_alignment_max_sequences'} = 2;
+	$plugin->{'config'}->{'sequence_alignment_max_residues'}  = 10;
+	my $records = [ { id => '1', sequence => 'ACGT' }, { id => '2', sequence => 'ACGT' } ];
+	ok( !defined $plugin->_get_alignment_limit_error($records), 'Dataset within both limits accepted' );
+	push @$records, { id => '3', sequence => 'ACGT' };
+	like(
+		$plugin->_get_alignment_limit_error($records),
+		qr/contains\ 3\ sequences.*maximum\ permitted.*2/x,
+		'Sequence count limit reported'
+	);
+	pop @$records;
+	$records->[0]->{'sequence'} = 'ACGTACGT';
+	like(
+		$plugin->_get_alignment_limit_error($records),
+		qr/contain\ 12\ residues.*maximum\ permitted.*10/x,
+		'Total residue limit reported'
+	);
+	$records->[0]->{'sequence'} = 'ACGTAC';
+	ok( !defined $plugin->_get_alignment_limit_error($records), 'Dataset exactly at residue limit accepted' );
+};
+subtest 'Alignment input limits ignore occurrence multiplicity' => sub {
+	my $plugin = make_plugin();
+	$plugin->{'config'}->{'sequence_alignment_max_sequences'} = 2;
+	$plugin->{'config'}->{'sequence_alignment_max_residues'}  = 10;
+	my $records =
+	  [ { id => '1', sequence => 'ACGT', weight => 100_000 }, { id => '2', sequence => 'ACGT', weight => 200_000 } ];
+	ok(
+		!defined $plugin->_get_alignment_limit_error($records),
+		'Occurrence weights do not contribute to alignment input size'
+	);
 };
 done_testing;
