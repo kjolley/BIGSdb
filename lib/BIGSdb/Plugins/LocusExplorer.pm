@@ -3221,7 +3221,7 @@ sub _get_overview_chart_javascript {
 		my $residues = encode_json( [ map { $_->{'amino_acid'} } @{ $chart->{'data'} } ] );
 		return "BIGSdbLocusExplorer.generatePropertyChart($json, $residues);";
 	}
-	return "bb.generate($json);";
+	return "BIGSdbLocusExplorer.generateChart($json);";
 }
 
 sub _print_overview_downloads {

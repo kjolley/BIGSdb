@@ -1,3 +1,4 @@
+## no critic
 #!/usr/bin/env perl
 use strict;
 use warnings;
@@ -2947,7 +2948,11 @@ subtest 'Codon property chart JavaScript generation' => sub {
 		if ( $chart->{'property_colouring'} ) {
 			like( $javascript, qr/\ABIGSdbLocusExplorer\.generatePropertyChart\(/x, 'Property chart wrapper used' );
 		} else {
-			like( $javascript, qr/\Abb\.generate\(/x, 'Standard chart generation retained' );
+			like(
+	$javascript,
+	qr/\ABIGSdbLocusExplorer\.generateChart\(/x,
+	'Branded chart generator used'
+);
 		}
 	}
 };
@@ -3025,8 +3030,11 @@ subtest 'Nucleotide composition retains standard colouring' => sub {
 	foreach my $datum ( @{ $composition->{'data'} } ) {
 		ok( !exists $datum->{'amino_acid'}, 'No amino acid metadata for nucleotide residues' );
 	}
-	like( $plugin->_get_overview_chart_javascript($composition),
-		qr/\Abb\.generate\(/x, 'Standard chart generator retained' );
+	like(
+	$plugin->_get_overview_chart_javascript($composition),
+	qr/\ABIGSdbLocusExplorer\.generateChart\(/x,
+	'Branded chart generator used'
+);
 };
 subtest 'Locus Explorer declares plugin stylesheet' => sub {
 	my $plugin = make_plugin();

@@ -1113,10 +1113,7 @@ var BIGSdbLocusExplorer = (function() {
                 }
             },
 			color: {
-			    pattern: [
-			        getComputedStyle(this.$root[0])
-			            .getPropertyValue('--brand-primary').trim() || '#4f7db8'
-			    ]
+			    pattern: [getBrandColour(this.$root[0])]
 			},
             size: {
                 height: 300
@@ -4241,6 +4238,21 @@ var BIGSdbLocusExplorer = (function() {
             $legend.append($key);
         });
     }
+	
+	function getBrandColour(element) {
+	    return getComputedStyle(element || document.documentElement)
+	        .getPropertyValue('--brand-primary').trim() || '#4f7db8';
+	}
+
+	function generateChart(config) {
+	    const element = $(config.bindto)[0];
+
+	    config.color = Object.assign({}, config.color, {
+	        pattern: [getBrandColour(element)]
+	    });
+
+	    return bb.generate(config);
+	}
 
     function generatePropertyChart(config, residues) {
         const $panel = $(config.bindto)
@@ -4277,7 +4289,7 @@ var BIGSdbLocusExplorer = (function() {
             $legend.prop('hidden', !enabled);
         }
 
-        chart = bb.generate(config);
+        chart = generateChart(config);
 
         $selector.on('change.lePropertyChart', function() {
             updateLegend();
@@ -4335,8 +4347,9 @@ var BIGSdbLocusExplorer = (function() {
             );
     }
 
-    return {
-        initialise: initialise,
-        generatePropertyChart: generatePropertyChart
-    };
+	return {
+	    initialise: initialise,
+	    generateChart: generateChart,
+	    generatePropertyChart: generatePropertyChart
+	};
 }());
